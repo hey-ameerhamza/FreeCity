@@ -1,0 +1,65 @@
+# Push a tag like v0.1.0 to test, build and publish the Windows installer.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  GODOT: 4.7.2-stable
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npm test
+        working-directory: backend
+  windows:
+    needs: backend
+    runs-on: windows-latest
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+        with: { lfs: true }
+      - name: Fetch Godot and export templates, verified against published checksums
+        run: |
+          set -e
+          base=https://github.com/godotengine/godot/releases/download/$GODOT
+          curl -fsSLO $base/SHA512-SUMS.txt
+          for f in Godot_v${GODOT}_win64.exe.zip Godot_v${GODOT}_export_templates.tpz; do
+            curl -fsSLO $base/$f
+            grep " $f\$" SHA512-SUMS.txt | sha512sum -c -
+          done
+          7z x -y -ogodot Godot_v${GODOT}_win64.exe.zip
+          7z x -y -otpl Godot_v${GODOT}_export_templates.tpz
+          t="$APPDATA/Godot/export_templates/${GODOT/-/.}"
+          mkdir -p "$t" && cp tpl/templates/* "$t/"
+      - name: Import, check, export
+        run: |
+          set -e
+          g=godot/Godot_v${GODOT}_win64_console.exe
+          "$g" --headless --path game --import
+          "$g" --headless --path game -s res://tests/test_layout.gd
+          "$g" --headless --path game res://tests/compile_all.tscn
+          mkdir -p build/windows
+          "$g" --headless --path game --export-release Windows "$(cygpath -m "$PWD")/build/windows/FreeCity.exe"
+          test -s build/windows/FreeCity.pck
+      - name: Build installer
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          $v = if ("$env:GITHUB_REF_NAME" -match '^v(\d+\.\d+\.\d+)$') { $Matches[1] } else { "0.0.1" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$v" installer\FreeCity.iss
+          if ($LASTEXITCODE) { exit 1 }
+          $f = Get-Item build\installer\FreeCity-Setup-*.exe
+          "$((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())  $($f.Name)" | Out-File -Encoding ascii build\installer\SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: installer, path: build/installer/* }
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "$GITHUB_REF_NAME" build/installer/* --title "FreeCity $GITHUB_REF_NAME" --generate-notes

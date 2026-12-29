@@ -1,0 +1,31 @@
+@font-face{font-family:Barlow;src:url(/fonts/Barlow-Medium.ttf);font-display:swap}
+@font-face{font-family:"Barlow Condensed";src:url(/fonts/BarlowCondensed-SemiBold.ttf);font-display:swap}
+:root{--ink:#14181b;--panel:#1d2226;--text:#f2efe6;--muted:#a3aaad;--paint:#f4b62c}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--text);font:18px/1.6 Barlow,system-ui,sans-serif}
+img{display:block;max-width:100%;height:auto}
+h1,h2{font-family:"Barlow Condensed",sans-serif;font-weight:600;line-height:1.05;margin:0}
+h1{font-size:clamp(4rem,11vw,8.5rem)}
+h2{font-size:clamp(1.9rem,3.4vw,2.7rem);margin-bottom:.6rem;text-wrap:balance}
+p{margin:0;max-width:34em}
+a{color:inherit}
+a:focus-visible{outline:3px solid var(--paint);outline-offset:3px}
+.hero{position:relative}
+.hero>img{width:100%;height:min(92vh,60vw);min-height:560px;object-fit:cover;object-position:70% 60%}
+.hero-text{position:absolute;left:clamp(20px,6vw,96px);top:clamp(28px,8vh,96px);max-width:25rem;color:var(--ink)}
+.hero-text p{font-size:1.25rem;line-height:1.4;margin:.6rem 0 1.4rem}
+.hero small{display:block;margin-top:.7rem;font-size:.95rem}
+.button{display:inline-block;background:var(--paint);color:var(--ink);text-decoration:none;font-size:1.15rem;padding:.8rem 1.5rem;border-radius:4px;transition:background .15s}
+.button:hover{background:#ffca52}
+main{max-width:1280px;margin:0 auto;padding:clamp(56px,9vw,120px) clamp(20px,4vw,48px)}
+.split{display:grid;grid-template-columns:1.65fr 1fr;gap:clamp(24px,4vw,64px);align-items:center;margin-bottom:clamp(56px,8vw,112px)}
+.flip{grid-template-columns:1fr 1.65fr}.flip>img{order:2}
+.split img{border-radius:4px;aspect-ratio:16/9;object-fit:cover;width:100%}
+.split p,.specs p{color:#cfd2cf}
+kbd{font:inherit;background:var(--text);color:var(--ink);border-radius:3px;padding:0 .4em}
+table{border-collapse:collapse;width:100%;margin:1rem 0 1.2rem}
+th,td{text-align:left;padding:.7rem 1rem .7rem 0;border-bottom:1px solid #333a3f;vertical-align:top}
+th,td:first-child{color:var(--muted);font-weight:500}
+footer{border-top:1px solid #333a3f;padding:28px clamp(20px,4vw,48px);display:flex;flex-wrap:wrap;gap:12px 32px;color:var(--muted);font-size:.95rem}
+@media(max-width:760px){.split,.flip{grid-template-columns:1fr}.flip>img{order:0}.hero>img{height:86vh;max-height:760px;object-position:36% 60%}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}

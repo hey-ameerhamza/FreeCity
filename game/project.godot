@@ -1,0 +1,68 @@
+config_version=5
+
+[application]
+config/name="FreeCity"
+config/version="0.1.0"
+config/icon="res://assets/icon.png"
+config/description="Open-world multiplayer city game"
+run/main_scene="res://core/boot.tscn"
+run/main_scene.playtest="res://tests/play.tscn"
+config/features=PackedStringArray("4.7")
+config/use_custom_user_dir=true
+config/custom_user_dir_name="FreeCity"
+boot_splash/bg_color=Color(0.043, 0.051, 0.063, 1)
+boot_splash/show_image=false
+
+[autoload]
+World="*res://core/world_state.gd"
+Settings="*res://core/settings.gd"
+Sfx="*res://core/sfx.gd"
+Net="*res://net/net.gd"
+Game="*res://core/game.gd"
+Dialogue="*res://npc/dialogue.gd"
+
+[display]
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
+[layer_names]
+3d_physics/layer_1="world"
+3d_physics/layer_2="characters"
+3d_physics/layer_3="vehicles"
+3d_physics/layer_4="interact"
+
+[physics]
+common/physics_ticks_per_second=60
+common/physics_interpolation=true
+3d/physics_engine="Jolt Physics"
+
+[rendering]
+renderer/rendering_method="mobile"
+rendering_device/driver.windows="vulkan"
+textures/vram_compression/import_s3tc_bptc=true
+textures/default_filters/anisotropic_filtering_level=2
+lights_and_shadows/directional_shadow/size=2048
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
+occlusion_culling/use_occlusion_culling=true
+anti_aliasing/quality/msaa_3d=0
+environment/defaults/default_clear_color=Color(0.04, 0.05, 0.06, 1)
+
+[shader_globals]
+night={
+"type": "float",
+"value": 0.0
+}
+wetness={
+"type": "float",
+"value": 0.0
+}
+wind={
+"type": "float",
+"value": 0.3
+}
+detail={
+"type": "float",
+"value": 1.0
+}

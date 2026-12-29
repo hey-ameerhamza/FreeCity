@@ -1,0 +1,12 @@
+.godot/
+game/.godot/
+node_modules/
+build/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+backend/.data/
+__pycache__/
+*.blend1
