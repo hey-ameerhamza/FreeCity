@@ -8,7 +8,7 @@
     "dev": "node src/dev.js",
     "start": "node src/server.js",
     "migrate": "node src/migrate.js",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "dependencies": { "pg": "^8.13.0" },
   "devDependencies": { "@electric-sql/pglite": "^0.2.17" }
