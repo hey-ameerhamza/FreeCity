@@ -25,13 +25,13 @@ The game uses this local API by default.
 
 ## Release a Windows installer
 
-Set `config/version` in `game/project.godot`, then push a matching tag:
+Set `config/version` in `game/project.godot`, write `.github/release-notes.md`, then push a matching tag:
 
 ```
 git tag v0.2.0 && git push origin v0.2.0
 ```
 
-`.github/workflows/release.yml` tests the project, builds the installer and publishes it to GitHub Releases with a checksum.
+`.github/workflows/release.yml` tests the project, installs and starts the result on a clean machine, and publishes the installer to GitHub Releases as `FreeCity.exe`. Pushing a `release/*` branch does everything except publish.
 
 To build locally, install the Windows export templates and Inno Setup 6:
 

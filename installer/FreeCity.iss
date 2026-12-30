@@ -1,4 +1,5 @@
-; Windows installer. Build: ISCC.exe /DVersion=0.2.0 installer\FreeCity.iss
+; Windows installer. The result, build\installer\FreeCity.exe, is what players download.
+; Build: ISCC.exe /DVersion=0.2.0 installer\FreeCity.iss
 #ifndef Src
   #define Src "..\build\windows"
 #endif
@@ -9,9 +10,11 @@
 AppId={{6E1B7C52-6A0B-4E57-9B7E-3F0C4D7A21F6}
 AppName=FreeCity
 AppVersion={#Version}
+AppVerName=FreeCity {#Version}
 AppPublisher=FreeCity
 AppPublisherURL=https://github.com/hey-ameerhamza/FreeCity
 VersionInfoVersion={#Version}
+VersionInfoDescription=FreeCity Setup
 DefaultDirName={autopf}\FreeCity
 DefaultGroupName=FreeCity
 DisableProgramGroupPage=yes
@@ -21,7 +24,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=..\build\installer
-OutputBaseFilename=FreeCity-Setup-{#Version}
+OutputBaseFilename=FreeCity
 SetupIconFile=..\game\assets\icon.ico
 UninstallDisplayIcon={app}\FreeCity.exe
 Compression=lzma2/normal
@@ -30,7 +33,7 @@ LZMANumBlockThreads=4
 WizardStyle=modern
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "{#Src}\FreeCity.exe"; DestDir: "{app}"; Flags: ignoreversion
