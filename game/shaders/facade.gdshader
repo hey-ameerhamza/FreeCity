@@ -18,12 +18,23 @@ void vertex() {
 void fragment() {
 	int l = int(info.x + 0.5);
 	int kind = int(info.y + 0.5);
-	vec3 wall = texture(albedo_tex, vec3(UV / tile[l], float(l))).rgb * COLOR.rgb;
+	vec3 wall = texture(albedo_tex, vec3(UV / tile[l], float(l))).rgb * mix(COLOR.rgb, vec3(0.62), 0.16) + 0.012;
+	if (kind == 3 && dot(COLOR.rgb, vec3(0.333)) < 0.35) {
+		// Blank walls of glass towers are clad in stone panels, not painted black.
+		vec2 pc = UV / vec2(1.5, 1.05);
+		vec2 pf = abs(fract(pc) - 0.5) * vec2(1.5, 1.05);
+		vec2 pw = fwidth(UV) + 0.004;
+		float joint = max(smoothstep(0.742 - pw.x, 0.75, pf.x), smoothstep(0.517 - pw.y, 0.525, pf.y)) * (1.0 - smoothstep(0.02, 0.12, max(pw.x, pw.y)));
+		wall = texture(albedo_tex, vec3(UV / tile[l], float(l))).rgb * mix(COLOR.rgb, vec3(0.52, 0.51, 0.49), 0.62) + 0.045;
+		wall *= mix(0.88, 1.08, hash21(floor(pc) + 0.5)) * (1.0 - 0.6 * joint);
+	}
 	float streak = vnoise(vec2(UV.x * 1.7, UV.y * 0.12));
 	wall *= mix(0.84, 1.08, streak);
 	vec3 up = (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	vec3 n = normalize(NORMAL);
 	vec3 t = normalize(cross(up, n));
+	// Splash dirt and lost skylight where the wall meets the pavement.
+	wall *= mix(0.62, 1.0, smoothstep(0.0, 1.6, UV.y + streak * 0.5));
 	ALBEDO = wall;
 	ROUGHNESS = 0.86;
 	SPECULAR = 0.4;

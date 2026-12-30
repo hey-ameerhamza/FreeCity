@@ -63,13 +63,14 @@ func _process(dt: float) -> void:
 		car.rpm = s[9]
 		car.set_paint(s[5])
 		global_position = p
-		human.global_transform = car.global_transform * Transform3D(Basis.IDENTITY, car.seat() + Vector3(0, -human._hip + .02, .04))
+		human.global_transform = car.global_transform * Transform3D(Basis.IDENTITY, car.seat() + human.seat_offset(car.spec))
 		human.mode = Human.Mode.DRIVE
-		human.steer = car.steer * 2.0
+		car.pose_driver(human)
 	else:
 		if car:
 			car.queue_free()
 			car = null
+			human.wheel = null
 		global_position = p
 		human.transform = Transform3D(Basis(Vector3.UP, lerp_angle(o[2], s[2], minf(k, 1.0))), Vector3(0, -human._hip if s[4] == Human.Mode.SIT else 0.0, 0))
 		human.speed = s[3]

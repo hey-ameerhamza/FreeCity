@@ -2,7 +2,7 @@ config_version=5
 
 [application]
 config/name="FreeCity"
-config/version="0.1.0"
+config/version="0.2.0"
 config/icon="res://assets/icon.png"
 config/description="Open-world multiplayer city game"
 run/main_scene="res://core/boot.tscn"

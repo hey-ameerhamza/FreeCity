@@ -127,3 +127,25 @@ func may_cross(c: Vector2) -> bool:
 	for k: Traffic.Car in (get_parent().get_node("Traffic") as Traffic).cars:
 		if Vector2(k.node.position.x, k.node.position.z).distance_to(c) < 13.0 and k.v > 1.5: return false
 	return true
+
+## Someone turned out of their car: hurries to the pavement and carries on.
+func evict(who: String, at: Vector3, from: Vector3) -> void:
+	var a := Pedestrian.new()
+	add_child(a)
+	a.setup(self, _block_at_or_near(at), 0, 0.0)
+	a.human.set_character(who)
+	a.position = Vector3(at.x, CityLayout.CURB, at.z)
+	a._rejoin()
+	a.alarm(from, 1.0)
+	a.human.mode = Human.Mode.MOVE
+	all.append(a)
+
+func _block_at_or_near(p: Vector3) -> int:
+	var best := 0
+	var bd := INF
+	for b in city.layout.blocks:
+		var d := b.center.distance_to(Vector2(p.x, p.z))
+		if d < bd:
+			bd = d
+			best = b.id
+	return best

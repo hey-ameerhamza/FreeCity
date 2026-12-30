@@ -19,6 +19,7 @@ MATS = {  # colour, metallic, roughness, alpha, emission
     "headlight": ((.85, .9, .95), .1, .08, 1, 0), "taillight": ((.42, .01, .012), .0, .16, 1, 0),
     "interior": ((.045, .043, .042), .0, .8, 1, 0), "seat": ((.12, .095, .075), .0, .65, 1, 0),
     "tyre": ((.014, .014, .015), .0, .88, 1, 0), "rim": ((.55, .56, .58), .95, .26, 1, 0),
+    "disc": ((.20, .20, .205), .85, .42, 1, 0),
     "plate": ((.8, .8, .76), .0, .5, 1, 0), "screen": ((.02, .05, .08), .0, .1, 1, 0),
 }
 
@@ -164,11 +165,11 @@ def wheel(sp, spokes):
     h = W / 2
     tyre = lathe("t", [(rr, -h * .8), (rr + .015, -h * .96), (R - .035, -h), (R - .008, -h * .86), (R, -h * .6), (R, -h * .22), (R - .008, -h * .2), (R - .008, -h * .12), (R, -h * .1), (R, h * .1), (R - .008, h * .12), (R - .008, h * .2), (R, h * .22), (R, h * .6), (R - .008, h * .86), (R - .035, h), (rr + .015, h * .96), (rr, h * .8)], "tyre", 36)
     rim = lathe("r", [(rr, -h * .82), (rr + .012, -h * .9), (rr - .012, -h * .92), (rr - .03, -h * .7), (rr - .04, h * .3), (rr - .012, h * .8), (rr, h * .82)], "rim", 36)
-    disc = lathe("d", [(.05, h * .05), (rr * .72, h * .05), (rr * .72, h * .15), (.05, h * .15)], "chrome", 28)
+    disc = lathe("d", [(.05, h * .05), (rr * .72, h * .05), (rr * .72, h * .15), (.05, h * .15)], "disc", 28)
     hub = lathe("h", [(0.001, -h * .80), (.045, -h * .80), (.062, -h * .7), (.066, h * .1)], "rim", 20)
     parts = [tyre, rim, disc, hub]
     for k in range(spokes):
-        s = box("s", (.05, .035, rr - .06), (0, -h * .66, (rr - .06) / 2 + .045), "rim", .010, (math.radians(7), 0, 0), 1)
+        s = box("s", (.034 if spokes > 7 else .042, .030, rr - .06), (0, -h * .66, (rr - .06) / 2 + .045), "rim", .010, (math.radians(7), 0, 0), 1)
         s.data.transform(Matrix.Rotation(2 * math.pi * k / spokes, 4, "Y"))
         parts.append(s)
     w = join("wheel", parts)
@@ -345,13 +346,37 @@ def build(name):
     inn.append(box("gauge", (.01, .29, .07), (dx - .275, seat_y, cab["z"] + .035), "screen", .004))
     inn.append(box("tablet", (.015, .26, .15), (dx - .235, 0, cab["z"] + .03), "screen", .006))
     inn.append(box("console", (.95, .20, .20), (fxs + .25, 0, floor + .20), "interior", .04))
-    body = join("Body", [body, top] + ext + inn)
-    smooth(body)
+    # A second copy of the shell with the driver's door cut free, shown only while
+    # someone gets in or out. Ordinary cars keep the cheaper one-piece body.
+    shell = join("Body", [body, top] + ext)
+    open_ = shell.copy(); open_.data = shell.data.copy(); open_.name = open_.data.name = "BodyOpen"
+    bpy.context.scene.collection.objects.link(open_)
+    x0, x1 = seams[0], seams[1]
+    ztop = cab["z"] + (cab["h"] - cab["z"]) * .90
+    def is_door(c):
+        w = cab["wb"] + (cab["wt"] - cab["wb"]) * min(1, max(0, (c.z - cab["z"]) / (cab["h"] - cab["z"])))
+        return x1 < c.x < x0 and zs0 < c.z < ztop and c.y > w * .80
+    bm = bmesh.new(); bm.from_mesh(open_.data)
+    for co, no in (((x0, 0, 0), (1, 0, 0)), ((x1, 0, 0), (1, 0, 0)), ((0, 0, zs0), (0, 0, 1)), ((0, 0, ztop), (0, 0, 1))):
+        fs = [f for f in bm.faces if f.calc_center_median().y > cab["wt"] * .6]
+        bmesh.ops.bisect_plane(bm, geom=fs + list({e for f in fs for e in f.edges}) + list({v for f in fs for v in f.verts}), plane_co=co, plane_no=no)
+    bm.normal_update()
+    dm = bm.copy()
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if is_door(f.calc_center_median())], context="FACES")
+    bmesh.ops.delete(dm, geom=[f for f in dm.faces if not is_door(f.calc_center_median())], context="FACES")
+    door = open_.copy(); door.data = open_.data.copy(); door.name = door.data.name = "DoorL"
+    bpy.context.scene.collection.objects.link(door)
+    bm.to_mesh(open_.data); dm.to_mesh(door.data); bm.free(); dm.free()
+    hinge = Vector((x0, st[5][3] * .96, 0))
+    door.data.transform(Matrix.Translation(-hinge)); door.location = hinge
+    smooth(open_); smooth(door)
+    cabin = join("Cabin", inn)
+    smooth(shell); smooth(cabin)
 
     sw = [lathe("swr", [(.185 + .016 * math.cos(a), .016 * math.sin(a)) for a in (2 * math.pi * k / 10 for k in range(11))], "interior", 32)]
     sw.append(box("swh", (.13, .04, .10), (0, 0, 0), "interior", .02))
     for a in (0, 180, 270):
-        q = box("sws", (.15, .018, .035), (.115, 0, 0), "chrome", .006)
+        q = box("sws", (.15, .016, .028), (.115, 0, 0), "trim", .006)
         q.data.transform(Matrix.Rotation(math.radians(a), 4, "Y"))
         sw.append(q)
     steer = join("SteeringWheel", sw)
@@ -372,6 +397,7 @@ def build(name):
     tri = sum(sum(len(p.vertices) - 2 for p in o.data.polygons) for o in bpy.data.objects if o.type == "MESH")
     print("BUILT", name, "tris", tri)
     if PREVIEW != "-":
+        open_.hide_render = door.hide_render = True
         preview(name)
     # Nose +X -> Godot -Z: rotate +90 about Z so the nose is Blender +Y.
     root = bpy.data.objects.new(name, None)
@@ -384,7 +410,9 @@ def build(name):
     bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, name + ".glb"), export_format="GLB", use_selection=True, export_yup=True, export_animations=False)
     return dict(wheelbase=sp["base"], track=sp["track"], radius=sp["r"], length=sp["L"], width=round(st[5][3] * 2, 3), height=cab["h"],
                 mass=sp["mass"], power_kw=sp["power"], seats=sp["seats"], belt=cab["z"], seat=[-seat_y, round(floor + .32, 3), round(-fxs, 3)],
-                eye=[-seat_y, round(min(cab["h"] - .17, floor + 1.0), 3), round(-(fxs - .10), 3)], steer=[-seat_y, round(cab["z"] - .03, 3), round(-(dx - .36), 3)])
+                eye=[-seat_y, round(min(cab["h"] - .17, floor + 1.0), 3), round(-(fxs - .10), 3)], steer=[-seat_y, round(cab["z"] - .03, 3), round(-(dx - .36), 3)],
+                gauge=[-seat_y, round(cab["z"] + .035, 3), round(-(dx - .282), 3)], tablet=[0, round(cab["z"] + .03, 3), round(-(dx - .245), 3)],
+                spokes={"coupe": 10, "sedan": 5, "hatch": 6, "suv": 6, "van": 8, "pickup": 6}[name])
 
 
 def preview(name):

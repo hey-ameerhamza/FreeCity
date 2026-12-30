@@ -262,10 +262,10 @@ func _slab(s: MeshKit, b: CityLayout.Block, detail: bool) -> void:
 	var inner := CityLayout.inset(b.poly, CityLayout.SIDEWALK)
 	var yard: Array = ["gravel", Color(.8, .8, .8)]
 	match b.district:
-		D.SUBURB, D.PARK: yard = ["grass", Color(.50, .74, .34)]
+		D.SUBURB, D.PARK: yard = ["grass", Color(.35, .50, .32)]
 		D.DOWNTOWN: yard = ["plaza", Color(.85, .85, .88)]
 		D.INDUSTRIAL: yard = ["asphalt", Color(.9, .9, .9)]
-		D.BEACH: yard = ["grass", Color(.62, .76, .40)]
+		D.BEACH: yard = ["grass", Color(.46, .54, .38)]
 	s.floor_poly(inner, y + (.03 if park else .012), Surfaces.id(yard[0]), yard[1])
 	if detail:
 		# Granite kerb stones.

@@ -28,6 +28,8 @@ var body: Node3D
 var wheel_nodes: Array[Node3D] = []
 var _spin := [0.0, 0.0, 0.0, 0.0]
 var _comp := [0.0, 0.0, 0.0, 0.0]
+var _was := [0.0, 0.0, 0.0, 0.0]
+var _rate := [0.0, 0.0, 0.0, 0.0]
 var _load := [0.0, 0.0, 0.0, 0.0]
 var slip := 0.0
 var grounded := 0
@@ -36,20 +38,72 @@ var _head: Array[SpotLight3D] = []
 var _mats := {}
 var _steering: Node3D
 var _steer_rest := Basis.IDENTITY
+var wheel_angle := 0.0         ## steering wheel, radians
+var door := 0.0                ## 0 shut, 1 open
+var door_to := 0.0
+var _door: Node3D
+var _shell: Node3D
+var _shell_open: Node3D
+var _seen := [0.0, 0.0, 0.0, 0.0]   ## wheel angles as drawn
+var _blur: Array[MeshInstance3D] = []
+var _g := Vector2.ZERO
+var _contact: Contact
+var _dash: Dashboard
 var _prev_v := Vector3.ZERO
 var _engine: AudioStreamPlayer3D
 var _tyres: AudioStreamPlayer3D
 var horn: AudioStreamPlayer3D
+
+## Wheels turning faster than the eye (or the frame rate) can follow: draw no more
+## than part of a spoke gap per frame, so they never seem to run backwards, and
+## fade in a blurred disc.
+static func seen_step(rate: float, dt: float, spokes: int) -> float:
+	var cap := TAU / spokes * .38
+	return clampf(rate * dt, -cap, cap)
+
+static func blur_amount(rate: float, spokes: int) -> float:
+	return smoothstep(.35, 1.1, absf(rate) / 60.0 / (TAU / spokes))
+
+static var _blur_tex: GradientTexture2D
+static func blur_disc(wheel: Node3D, r: float) -> MeshInstance3D:
+	if _blur_tex == null:
+		_blur_tex = GradientTexture2D.new()
+		_blur_tex.width = 128
+		_blur_tex.height = 128
+		_blur_tex.fill = GradientTexture2D.FILL_RADIAL
+		_blur_tex.fill_from = Vector2(.5, .5)
+		_blur_tex.fill_to = Vector2(1, .5)
+		var g := Gradient.new()
+		g.offsets = PackedFloat32Array([0, .13, .17, .5, .86, .93, .97])
+		g.colors = PackedColorArray([Color(.5, .5, .52, 1), Color(.46, .46, .48, 1), Color(.27, .27, .28, .92), Color(.20, .20, .21, .85), Color(.17, .17, .18, .86), Color(.48, .48, .5, 1), Color(.4, .4, .4, 0)])
+		_blur_tex.gradient = g
+	var m := StandardMaterial3D.new()
+	m.albedo_texture = _blur_tex
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.roughness = .45
+	m.metallic = .4
+	var q := QuadMesh.new()
+	q.size = Vector2(r, r) * 1.40
+	var d := MeshInstance3D.new()
+	d.mesh = q
+	d.material_override = m
+	d.position.z = .118
+	d.visible = false
+	d.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	wheel.add_child(d)
+	return d
 
 static func spec_of(m: String) -> Dictionary:
 	if not _specs.has(m):
 		_specs[m] = JSON.parse_string(FileAccess.get_file_as_string("res://assets/vehicles/%s.json" % m))
 	return _specs[m]
 
-static func make_visual(m: String, color: Color) -> Array:
+static func make_visual(m: String, color: Color, with_door := false) -> Array:
 	## Returns [root, {paint, headlight, taillight materials}].
 	if not _scenes.has(m): _scenes[m] = load("res://assets/vehicles/%s.glb" % m)
 	var root: Node3D = _scenes[m].instantiate()
+	if not with_door:
+		for n: String in ["BodyOpen", "DoorL"]: root.find_child(n, true, false).free()
 	var mats := {}
 	for mi: MeshInstance3D in root.find_children("*", "MeshInstance3D", true, false):
 		for i in mi.mesh.get_surface_count():
@@ -128,7 +182,7 @@ func _ready() -> void:
 	physics_material_override.bounce = .05
 	_col(Vector3(wd, spec.belt - spec.radius * .75, ln - .1), Vector3(0, (spec.belt + spec.radius * .75) * .5, 0))
 	_col(Vector3(wd * .74, h - spec.belt, ln * .42), Vector3(0, (h + spec.belt) * .5, ln * .06))
-	var v := make_visual(model, paint)
+	var v := make_visual(model, paint, true)
 	body = v[0]
 	_mats = v[1]
 	add_child(body)
@@ -142,10 +196,23 @@ func _ready() -> void:
 		hold.add_child(n)
 		n.owner = null
 		n.transform = Transform3D(x.basis, Vector3.ZERO)
+		# Drawn every frame from the physics state, so keep the engine's own
+		# tick interpolation away from them.
+		hold.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 		wheel_nodes.append(hold)
+		_blur.append(blur_disc(n, spec.radius))
 		_mounts.append(x.origin)
+	_contact = Contact.under(self, wd * .92, ln * .94, .86, .42)
 	_steering = body.find_child("SteeringWheel", true, false)
-	if _steering: _steer_rest = _steering.transform.basis
+	if _steering:
+		_steer_rest = _steering.transform.basis
+		_steering.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_shell = body.find_child("Body", true, false)
+	_shell_open = body.find_child("BodyOpen", true, false)
+	_door = body.find_child("DoorL", true, false)
+	_door.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_shell_open.visible = false
+	_door.visible = false
 	for s: float in [-1.0, 1.0]:
 		var l := SpotLight3D.new()
 		l.position = Vector3(s * wd * .36, spec.belt * .72, -ln * .5 + .05)
@@ -292,12 +359,37 @@ func _drive_force(fwd: float, dt: float, rev: bool) -> float:
 
 func _process(dt: float) -> void:
 	var fwd := forward_speed()
+	var spokes := int(spec.spokes)
 	for i in 4:
 		if remote: _spin[i] += fwd / spec.radius * dt
 		var n := wheel_nodes[i]
 		n.position.y = lerpf(n.position.y, _mounts[i].y + clampf(_comp[i], -.14, .12), 1.0 - exp(-dt * 24.0))
-		n.basis = Basis(Vector3.UP, steer if i < 2 else 0.0) * Basis(Vector3.RIGHT, -fposmod(_spin[i], TAU))
-	if _steering: _steering.transform.basis = _steer_rest * Basis(Vector3.BACK, 0) if absf(steer) < .001 else Basis(_steer_rest.z.normalized(), steer * 5.0) * _steer_rest
+		var rate: float = (_spin[i] - _was[i]) / maxf(dt, .001)
+		_was[i] = _spin[i]
+		_rate[i] = lerpf(_rate[i], rate, 1.0 - exp(-dt * 14.0))
+		_seen[i] = fposmod(_seen[i] + seen_step(_rate[i], dt, spokes), TAU)
+		# The inside front wheel turns more sharply than the outside one.
+		var turn := 0.0
+		if i < 2 and absf(steer) > .002:
+			var r := float(spec.wheelbase) / tan(steer)
+			turn = atan(float(spec.wheelbase) / (r - float(spec.track) * .5 * (1.0 if i == 0 else -1.0)))
+		n.basis = Basis(Vector3.UP, turn) * Basis(Vector3.RIGHT, -_seen[i])
+		var b := blur_amount(_rate[i], spokes)
+		_blur[i].visible = b > .02
+		if b > .02: (_blur[i].material_override as StandardMaterial3D).albedo_color.a = b
+	# Quick near the centre and well past half a turn at full lock, like a real rack.
+	wheel_angle = lerpf(wheel_angle, steer * 6.2, 1.0 - exp(-dt * 16.0))
+	# The column axis is the wheel's own X and points at the dashboard.
+	if _steering: _steering.transform.basis = _steer_rest * Basis(Vector3.LEFT, wheel_angle)
+	if door != door_to or _door.visible:
+		door = move_toward(door, door_to, dt * 2.9)
+		var ajar := door > .001
+		_door.visible = ajar
+		_shell_open.visible = ajar
+		_shell.visible = not ajar
+		_door.rotation.y = -1.12 * smoothstep(0.0, 1.0, door)
+	_contact.visible = grounded >= 2 or remote or sleeping
+	if driver is Player: _feel(dt)
 	var on := lights and health > 0
 	for l in _head: l.visible = on and driver != null
 	if _mats.has("headlight"): _mats.headlight.emission_energy_multiplier = 5.0 if on else 0.0
@@ -312,7 +404,42 @@ func _process(dt: float) -> void:
 		_tyres.volume_db = linear_to_db(slip) - 8.0
 	elif _tyres.playing: _tyres.stop()
 
-func eye() -> Vector3: return Vector3(spec.eye[0], spec.eye[1], spec.eye[2])
+## What the driver's body feels: smoothed cornering and braking, in g.
+func _feel(dt: float) -> void:
+	var a := global_basis.inverse() * ((linear_velocity - _feel_v) / maxf(dt, .004)) / 9.8
+	_feel_v = linear_velocity
+	_g = _g.lerp(Vector2(clampf(a.x, -1.2, 1.2), clampf(a.z, -1.2, 1.2)), 1.0 - exp(-dt * 5.0))
+
+var _feel_v := Vector3.ZERO
+
+func pose_driver(h: Human) -> void:
+	h.wheel = _steering
+	h.wheel_base = self
+	h.wheel_angle = wheel_angle
+	h.steer = clampf(steer * 2.0, -1, 1)
+	h.pedal = throttle - brake
+	h.body_sway = _g * Vector2(.16, .12)
+
+## Instruments only exist while someone is looking at them.
+func show_dash(on: bool) -> void:
+	if on and _dash == null:
+		_dash = Dashboard.new().setup(self)
+		add_child(_dash)
+	elif not on and _dash:
+		_dash.queue_free()
+		_dash = null
+
+## Metres from a point to the outside of the car.
+func distance_to(p: Vector3) -> float: return Vehicle.box_distance(global_transform, spec, p)
+
+static func box_distance(x: Transform3D, sp: Dictionary, p: Vector3) -> float:
+	var l := x.affine_inverse() * p
+	return Vector2(maxf(0, absf(l.x) - float(sp.width) * .5), maxf(0, absf(l.z) - float(sp.length) * .5)).length()
+
+## Standing spot beside the driver's door.
+func door_spot() -> Vector3: return Vector3(-float(spec.width) * .5 - .42, 0, seat().z + .12)
+
+func eye() -> Vector3: return Vector3(spec.eye[0], float(spec.eye[1]) - (.05 if float(spec.height) < 1.6 else .015), float(spec.eye[2]) - .13)
 func seat() -> Vector3: return Vector3(spec.seat[0], spec.seat[1], spec.seat[2])
 
 func righten() -> void:

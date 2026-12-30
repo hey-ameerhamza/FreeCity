@@ -9,6 +9,7 @@ uniform vec3 sun_dir;
 uniform float stars = 0.0;
 uniform float cover = 0.35;
 uniform float flash = 0.0;
+uniform vec3 street : source_color;   // light coming back off roads and walls
 uniform sampler2D noise : filter_linear_mipmap, repeat_enable;
 
 float h(vec3 p) {
@@ -40,5 +41,14 @@ void sky() {
 	}
 	if (!AT_CUBEMAP_PASS) c += sun_tint * smoothstep(0.99955, 0.99978, dot(d, sun_dir)) * 14.0 * (1.0 - veil);
 	c += vec3(0.6, 0.65, 0.8) * flash;
+	if (AT_CUBEMAP_PASS) {
+		// What surfaces reflect and are lit by: a city around the horizon with a
+		// broken skyline, and pavement below, not open sky in every direction.
+		float az = atan(d.z, d.x);
+		float roofs = 0.13 + 0.07 * sin(az * 3.0 + 1.0) + 0.05 * sin(az * 7.0) + 0.03 * sin(az * 17.0);
+		vec3 walls = street * (0.95 + 0.25 * sin(az * 11.0) * sin(az * 5.0));
+		c = mix(walls, c, smoothstep(roofs - 0.03, roofs + 0.05, d.y));
+		c = mix(c, street * 0.72, smoothstep(0.02, -0.10, d.y));
+	}
 	COLOR = c;
 }

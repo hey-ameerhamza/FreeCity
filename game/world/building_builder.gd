@@ -96,7 +96,7 @@ static func _gable(f: MeshKit, s: MeshKit, l: CityLayout.Lot, tint: Color) -> vo
 	var mid := -l.d * 0.5
 	var o := 0.55
 	var lay := Vector2(Surfaces.id("roof_clay" if (l.rng >> 3) % 3 else "roof_grey"), 0)
-	var c := [Color(1, 1, 1), Color(.78, .74, .72), Color(.62, .64, .68)][(l.rng >> 7) % 3] as Color
+	var c := [Color(.66, .70, .74), Color(.54, .55, .58), Color(.48, .50, .55)][(l.rng >> 7) % 3] as Color
 	var slope := Vector2(l.d * 0.5 + o, rise + 0.3).length()
 	var ey := y - o * rise / (l.d * 0.5)
 	s.quad(Vector3(-w - o, ey, o), Vector3(w + o, ey, o), Vector3(w + o, y + rise, mid), Vector3(-w - o, y + rise, mid), Vector2.ZERO, Vector2(l.w + 2 * o, slope), lay, c)

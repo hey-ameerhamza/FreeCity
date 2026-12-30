@@ -6,7 +6,7 @@ var menu: MainMenu
 var _load: CanvasLayer
 var _bar: ProgressBar
 var _tip: Label
-const TIPS := ["Unlocked cars at the kerb can be borrowed. Locked ones stay locked.", "Shops keep hours. Cafés open at six, clothing stores at nine.", "Right-click the city map to set a route.", "Wet roads cut your grip by about a quarter.", "Your flat at Kingsbridge has a bed. Sleeping skips to morning and saves.", "Rear-wheel-drive cars push wide if you're early on the throttle."]
+const TIPS := ["Any parked car can be driven. Stand in front of one in traffic and it will stop for you.", "Shops keep hours. Cafés open at six, clothing stores at nine.", "Right-click the city map to set a route.", "Wet roads cut your grip by about a quarter.", "Your flat at Kingsbridge has a bed. Sleeping skips to morning and saves.", "Rear-wheel-drive cars push wide if you're early on the throttle."]
 
 func _ready() -> void:
 	if Game.is_server():

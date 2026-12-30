@@ -1,0 +1,72 @@
+class_name Motion
+extends RefCounted
+## Motion-capture clips (CMU Graphics Lab, see CREDITS.txt) prepared for our rig.
+## Every clip becomes a table of parent-relative joint rotations plus the pelvis
+## height at which the lowest foot rests on the ground.
+
+const J := ["pelvis", "spine_01", "spine_02", "spine_03", "neck_01", "head", "clavicle_l", "upperarm_l", "lowerarm_l", "hand_l", "clavicle_r", "upperarm_r", "lowerarm_r", "hand_r", "thigh_l", "calf_l", "foot_l", "ball_l", "thigh_r", "calf_r", "foot_r", "ball_r"]
+const PARENT := [-1, 0, 1, 2, 3, 4, 3, 6, 7, 8, 3, 10, 11, 12, 0, 14, 15, 16, 0, 18, 19, 20]
+const AIM := {"upperarm": "lowerarm", "lowerarm": "hand", "hand": "middle_01", "thigh": "calf", "calf": "foot"}
+
+class Clip:
+	var frames := 0
+	var seconds := 1.0
+	var stride := 0.0                 ## metres per cycle for the reference rig
+	var speed := 0.0
+	var q: Array = []                 ## frames x joints of Quaternion
+	var y := PackedFloat32Array()     ## pelvis height, metres
+	var sway := PackedVector2Array()
+
+static var clips := {}
+static var leg := 1.0                 ## reference leg length
+
+static func ready(skel: Skeleton3D) -> void:
+	if not clips.is_empty(): return
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://assets/motion/motion.json"))
+	var at := func(n: String) -> Vector3: return skel.get_bone_global_rest(skel.find_bone(n)).origin
+	leg = (at.call("thigh_l") as Vector3).distance_to(at.call("calf_l")) + (at.call("calf_l") as Vector3).distance_to(at.call("foot_l"))
+	# Rotations that carry our rest pose onto the capture's T-pose.
+	var align: Array[Quaternion] = []
+	for n: String in J:
+		var base := n.trim_suffix("_l").trim_suffix("_r")
+		if AIM.has(base):
+			var side := n.right(2)
+			var d: Array = data.dirs[n]
+			align.append(Quaternion(((at.call(AIM[base] + side) as Vector3) - at.call(n)).normalized(), Vector3(d[0], d[1], d[2]).normalized()))
+		else: align.append(Quaternion.IDENTITY)
+	for id: String in data.clips:
+		var s: Dictionary = data.clips[id]
+		var c := Clip.new()
+		c.frames = int(s.frames)
+		c.seconds = s.seconds
+		c.stride = float(s.stride) * leg
+		c.speed = c.stride / c.seconds
+		var run := id in ["jog", "run"]
+		var low := PackedFloat32Array()
+		for f in c.frames:
+			var g: Array[Quaternion] = []
+			for j in J.size():
+				var r: Array = s.rot[J[j]]
+				g.append(Quaternion(r[f * 4], r[f * 4 + 1], r[f * 4 + 2], r[f * 4 + 3]).normalized() * align[j])
+			var local: Array[Quaternion] = []
+			for j in J.size(): local.append((g[j] if PARENT[j] < 0 else g[PARENT[j]].inverse() * g[j]).normalized())
+			c.q.append(local)
+			var m := INF
+			for side: String in ["_l", "_r"]:
+				var t := J.find("thigh" + side)
+				var hip: Vector3 = at.call("thigh" + side)
+				var knee: Vector3 = at.call("calf" + side)
+				var ank: Vector3 = at.call("foot" + side)
+				var ball: Vector3 = at.call("ball" + side)
+				var p := g[0] * (hip - (at.call("pelvis") as Vector3)) + g[t] * (knee - hip) + g[t + 1] * (ank - knee)
+				var heel := g[t + 2] * Vector3(0, -ank.y, -.055)
+				var toe := g[t + 2] * Vector3(ball.x - ank.x, -ank.y, ball.z - ank.z)
+				m = minf(m, p.y + minf(heel.y, toe.y))
+			low.append(-m)
+			c.sway.append(Vector2(s.sway[f * 2], s.sway[f * 2 + 1]) * leg)
+		if run:   # keep the flight phase: follow the captured hips, touching down at the lowest point
+			var off := -INF
+			for f in c.frames: off = maxf(off, low[f] - float(s.hips[f]) * leg)
+			for f in c.frames: c.y.append(float(s.hips[f]) * leg + off - .012)
+		else: c.y = low
+		clips[id] = c

@@ -20,8 +20,10 @@ void fragment() {
 	vec4 c = texture(tex, UV);
 	if (c.a < cutoff) discard;
 	if (!FRONT_FACING) NORMAL = -NORMAL;
-	ALBEDO = c.rgb * tint * tone * COLOR.rgb;
+	// The inside of a crown gets little skylight.
+	AO = mix(0.55, 1.0, COLOR.r);
+	ALBEDO = c.rgb * tint * tone * mix(vec3(1.0), COLOR.rgb, 0.75) * 1.45;
 	ROUGHNESS = mix(0.85, 0.5, wetness);
 	SPECULAR = 0.2;
-	BACKLIGHT = c.rgb * tint * 0.55;
+	BACKLIGHT = c.rgb * tint * vec3(0.95, 1.0, 0.45) * 0.75;
 }

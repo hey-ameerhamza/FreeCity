@@ -72,7 +72,7 @@ func _show(t: String) -> void:
 					_consume(id)
 					_show("Inventory"))
 		"Vehicles":
-			if p.vehicles.is_empty(): _body.add_child(UI.wrap(UI.label("You don't own a vehicle yet. Unlocked cars at the kerb can be borrowed; Calder Motor Co. sells new ones.", 18, UI.MUTED), 700))
+			if p.vehicles.is_empty(): _body.add_child(UI.wrap(UI.label("You don't own a vehicle yet. Any car on the street can be borrowed; Calder Motor Co. sells new ones.", 18, UI.MUTED), 700))
 			for v: Dictionary in p.vehicles: _card(Businesses.VEHICLES[v.model].name, "Condition %d%%. Engine %d, brakes %d, tyres %d" % [v.health, v.upgrades.engine, v.upgrades.brakes, v.upgrades.tyres], "Garages deliver", Color.html(v.paint).lightened(.2))
 		"Awards":
 			for a: String in Game.ACHIEVEMENTS:

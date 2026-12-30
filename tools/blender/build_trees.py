@@ -18,12 +18,12 @@ def leaf_texture(name, n, count, shape, base, seed):
     for k in range(count):
         t = k / count
         if shape == "broad":
-            a = r.uniform(0, 2 * np.pi); d = (1 - t) ** .6 * .36 * r.uniform(.55, 1.1)
+            a = r.uniform(0, 2 * np.pi); d = (1 - t) ** .6 * .43 * r.uniform(.45, 1.08)
             cx, cy = .5 + math.cos(a) * d, .5 + math.sin(a) * d
-            ang = a + r.uniform(-.7, .7); L, W = r.uniform(.060, .085), r.uniform(.028, .040)
+            ang = a + r.uniform(-.7, .7); L, W = r.uniform(.034, .050), r.uniform(.015, .022)
         elif shape == "needle":
             y = t; s = r.choice([-1, 1]); cx, cy = .5 + s * .13 * (1.05 - y) * 1.6, .06 + y * .86
-            ang = s * -.65 + (np.pi if s < 0 else 0) + .3 * s; L, W = .19 * (1.12 - y), .013
+            ang = s * -.65 + (np.pi if s < 0 else 0) + .3 * s; L, W = .17 * (1.12 - y), .0062
         else:
             y = t; s = 1 if k % 2 else -1; w = math.sin(math.pi * min(1, .15 + y * .9)) * .40
             cx, cy = .5 + s * w * .5, .03 + y * .93
@@ -56,8 +56,8 @@ def load(p):
     i = bpy.data.images.load(p); i.scale(512, 512); i.file_format = "JPEG"; return i
 
 
-broad = mat("leaves_broad", leaf_texture("leaf_broad", 512, 150, "broad", (.13, .22, .055), 1), True)
-needle = mat("leaves_pine", leaf_texture("leaf_pine", 512, 240, "needle", (.055, .13, .06), 2), True)
+broad = mat("leaves_broad", leaf_texture("leaf_broad", 512, 330, "broad", (.135, .185, .062), 1), True)
+needle = mat("leaves_pine", leaf_texture("leaf_pine", 512, 620, "needle", (.085, .125, .068), 2), True)
 frond = mat("leaves_palm", leaf_texture("leaf_palm", 512, 92, "frond", (.14, .23, .06), 3), True)
 bark, pbark = mat("bark", load(BARK)), mat("bark_palm", load(PALM))
 
@@ -100,17 +100,22 @@ def rnd(): return Vector((rng.gauss(0, 1), rng.gauss(0, 1), rng.gauss(0, 1))).no
 def broadleaf(name, h, spread, cards, size):
     t = T(); top = Vector((rng.uniform(-.2, .2), rng.uniform(-.2, .2), h * .45))
     t.tube([Vector((0, 0, -.1)), Vector((.02, 0, h * .2)), top], [.20, .14, .11], 9)
-    center = Vector((0, 0, h * .68)); tips = []
+    center = Vector((0, 0, h * .66)); tips = []
     for k in range(7):
         a = k * 2.4 + rng.uniform(-.3, .3); up = rng.uniform(.45, 1.0)
         mid = top + Vector((math.cos(a) * spread * .4, math.sin(a) * spread * .4, h * .16 * up))
         end = top + Vector((math.cos(a) * spread * .85, math.sin(a) * spread * .85, h * .42 * up))
         t.tube([top - Vector((0, 0, .25)), mid, end], [.075, .045, .015], 5); tips += [mid.lerp(end, .5), end]
+    lobes = [(e + Vector((0, 0, .15)), spread * rng.uniform(.38, .56)) for e in tips[1::2]]
+    lobes += [(top + Vector((rng.uniform(-.4, .4) * spread, rng.uniform(-.4, .4) * spread, h * z)), spread * .46) for z in (.24, .38, .50)]
     for k in range(cards):
-        d = rnd(); d.z = abs(d.z) * 1.1 - .32; r = rng.uniform(.55, 1) ** .5
-        c = center + Vector((d.x * spread, d.y * spread, d.z * h * .33)) * r
+        # Foliage grows in masses at the ends of the limbs, with gaps between them.
+        lc, lr = lobes[k % len(lobes)]
+        d = rnd(); d.z = d.z * .8 + .12; r = rng.uniform(.35, 1) ** .5
+        c = lc + Vector((d.x, d.y, d.z * .72)) * lr * r
+        depth = min(1, max(0, ((c - center).length / spread - .25) / .8)); r = .30 + .70 * depth * (.55 + .45 * max(0, min(1, (c.z - lc.z) / lr + .6)))
         x = rnd(); y = (d * .5 + rnd()).cross(x).normalized(); x = y.cross(x.cross(y)).normalized().cross(y).normalized()
-        sz = size * rng.uniform(.75, 1.2); t.card(c, x * sz, y * sz, center, shade=.55 + .45 * r)
+        sz = size * rng.uniform(.75, 1.2); t.card(c, x * sz, y * sz, center, shade=.40 + .60 * r)
     return t.done(name, [bark, broad])
 
 
@@ -138,8 +143,11 @@ def pine(name, h):
         for k in range(8 if lv < 13 else 5):
             a = k * 2 * math.pi / (8 if lv < 13 else 5) + lv * .7; d = Vector((math.cos(a), math.sin(a), -.28)).normalized()
             side = Vector((-d.y, d.x, 0)).normalized(); c = Vector((0, 0, z)) + d * R * .5
-            t.card(c, side * R * .52, d * R * .58, Vector((0, 0, z - .8)), sway=.5, shade=.7 + .3 * lv / N)
-            if k % 2 == 0: t.card(c, Vector((0, 0, R * .30 + .1)), d * R * .55, Vector((0, 0, z - .8)), sway=.5, shade=.75)
+            # Several small sprays fanned along each bough, drooping at the tips.
+            for q, (f, turn) in enumerate(((.30, .5), (.52, -.6), (.70, .35), (.86, -.1))):
+                e = (d + side * turn).normalized(); s2 = side - e * side.dot(e); s2.normalize(); L = R * (.34 - .05 * q) + .06
+                tilt = Vector((0, 0, rng.uniform(-.35, .35)))
+                t.card(Vector((0, 0, z)) + d * R * f + Vector((0, 0, -.10 * f * f * R)), (s2 + tilt).normalized() * L * .62, e * L, Vector((0, 0, z - .8)), sway=.5, shade=(.45 + .55 * f))
     return t.done(name, [bark, needle])
 
 
@@ -151,7 +159,7 @@ def shrub(name):
     return t.done(name, [bark, broad])
 
 
-objs = [broadleaf("plane_tree", 9.5, 2.9, 200, .85), broadleaf("maple", 7.2, 2.3, 150, .75), palm("palm", 8.5), pine("pine", 11.0), shrub("shrub")]
+objs = [broadleaf("plane_tree", 9.5, 3.1, 260, .74), broadleaf("maple", 7.2, 2.4, 200, .64), palm("palm", 8.5), pine("pine", 11.0), shrub("shrub")]
 bpy.ops.object.select_all(action="SELECT")
 bpy.ops.export_scene.gltf(filepath=os.path.join(OUT, "trees.glb"), export_format="GLB", use_selection=True, export_yup=True, export_vertex_color="ACTIVE", export_all_vertex_colors=True, export_animations=False)
 for f in ("leaf_broad", "leaf_pine", "leaf_palm"): os.remove(os.path.join(OUT, f + ".png"))

@@ -44,4 +44,7 @@ godot --path game res://tests/play.tscn -- --test-profile <folder> <part>
 | `c` | Entering all eight kinds of building |
 | `d` | Every mission to payout, saving and loading |
 | `e` | Dealer, workshop, clothes, damage, conversation, presets |
+| `f` | Car prompts, getting in and out, wheels, steering, cockpit, taking a car from traffic |
+| `g` | Every car model with its driver aboard |
+| `h` | Traffic: drivers seated, cars nose first in their lanes |
 | `mp h <api>` and `mp j <api>` | Two clients against a live API and server |

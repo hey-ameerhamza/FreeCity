@@ -25,6 +25,14 @@ class Car:
 	var stun := 0.0
 	var brake := false
 	var honk := 0.0
+	var color: Color
+	var who := ""
+	var spec: Dictionary
+	var seen := 0.0
+	var bend := 0.0              ## front wheel angle
+	var lean := Vector2.ZERO     ## body roll and pitch
+	var acc := 0.0
+	var blur: Array = []
 
 var city: City
 var signals: Signals
@@ -96,23 +104,36 @@ func _spawn(p: Vector2) -> void:
 	c.node.add_child(cs)
 	c.vis = made[0]
 	c.mats = made[1]
+	c.color = col
+	c.spec = spec
 	c.node.add_child(c.vis)
+	Contact.under(c.node, spec.width * .92, spec.length * .94, .86, .42)
 	for t: String in ["WheelFL", "WheelFR", "WheelRL", "WheelRR"]:
 		var w := c.vis.find_child(t, true, false) as Node3D
-		c.wheels.append([w, w.transform.basis])
-	var drv := Human.new(Human.CAST.pick_random())
-	drv.mode = Human.Mode.DRIVE
-	c.node.add_child(drv)
-	for k in 6: drv.animate(.2)
-	drv.position = Vector3(spec.seat[0], spec.seat[1] - drv._hip + .02, spec.seat[2] + .04)
+		w.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		c.wheels.append([w, w.transform.basis, w.position])
+		c.blur.append(Vehicle.blur_disc(w, spec.radius))
+	c.who = Human.CAST.pick_random()
+	add_child(c.node)
+	var drv := seat_driver(c.vis, spec, c.who)
 	for m: MeshInstance3D in drv.skel.find_children("*", "MeshInstance3D", true, false):
 		m.visibility_range_end = 40.0
 		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	c.v = 7.0
-	add_child(c.node)
 	c.node.position = Vector3(at.x, .02, at.y)
 	c.node.reset_physics_interpolation()
 	cars.append(c)
+
+## A driver who never moves: posed once, hands on the wheel. The car must be in the tree.
+static func seat_driver(vis: Node3D, spec: Dictionary, who: String) -> Human:
+	var drv := Human.new(who)
+	drv.mode = Human.Mode.DRIVE
+	drv.wheel = vis.find_child("SteeringWheel", true, false)
+	# Inside the body model, so they lean with it.
+	vis.add_child(drv)
+	drv.position = Vector3(spec.seat[0], spec.seat[1], spec.seat[2]) + drv.seat_offset(spec)
+	for k in 8: drv.animate(.2)
+	return drv
 
 func _make_path(c: Car) -> void:
 	## Straight along the lane, then a curve through the junction into the next road.
@@ -214,12 +235,65 @@ func _step(c: Car, dt: float, people: Array) -> void:
 	c.node.position = Vector3(p.x, .02, p.y)
 	var turn := wrapf(yaw - c.node.rotation.y, -PI, PI)
 	c.node.rotation.y = lerp_angle(c.node.rotation.y, yaw, 1.0 - exp(-dt * 10.0)) if c.v > .1 or absf(turn) > 1 else c.node.rotation.y
-	c.spin += c.v * dt / .34
-	for i in 4:
-		var w: Array = c.wheels[i]
-		(w[0] as Node3D).transform.basis = Basis(Vector3.UP, clampf(turn * 3.0, -.5, .5) if i < 2 else 0.0) * Basis(Vector3.RIGHT, -fposmod(c.spin, TAU)) * (w[1] as Basis)
+	# Front wheels follow the bend of the path under the car.
+	var e0 := _at(c, maxf(0, c.s - 1.5)) - _at(c, maxf(0, c.s - 3.0))
+	var e1 := _at(c, minf(c.s + 3.0, c.length)) - _at(c, minf(c.s + 1.5, c.length))
+	var curve := 0.0
+	if c.turn and e0.length() > .3 and e1.length() > .3: curve = wrapf(atan2(-e1.x, -e1.y) - atan2(-e0.x, -e0.y), -PI, PI) / 4.5
+	c.bend = lerpf(c.bend, clampf(atan(float(c.spec.wheelbase) * curve), -.62, .62), 1.0 - exp(-dt * 6.0))
+	c.acc = lerpf(c.acc, (c.v - before) / dt, 1.0 - exp(-dt * 5.0))
+	c.lean = c.lean.lerp(Vector2(clampf(c.v * c.v * curve * .010, -.05, .05), clampf(c.acc * .0050, -.035, .022)), 1.0 - exp(-dt * 5.0))
+	c.vis.basis = Basis(Vector3.FORWARD, c.lean.x) * Basis(Vector3.RIGHT, c.lean.y)
 	c.mats.taillight.emission_energy_multiplier = 3.5 if c.brake else (1.0 if World.night > .3 else 0.0)
 	c.mats.headlight.emission_energy_multiplier = 5.0 if World.night > .3 or World.wetness > .5 else 0.0
+
+## Wheels, turned every frame. The node they hang from is itself turned a quarter:
+## in its space the axles lie along Z and the nose points to +X.
+func _process(dt: float) -> void:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null: return
+	for c in cars:
+		if c.node.position.distance_squared_to(cam.global_position) > 14400.0: continue
+		var spokes := int(c.spec.spokes)
+		var rate := c.v / float(c.spec.radius)
+		c.seen = fposmod(c.seen + Vehicle.seen_step(rate, dt, spokes), TAU)
+		var b := Vehicle.blur_amount(rate, spokes)
+		var level := (Basis(Vector3.RIGHT, c.lean.x) * Basis(Vector3.BACK, c.lean.y)).inverse()
+		for i in 4:
+			var w: Array = c.wheels[i]
+			var n := w[0] as Node3D
+			# Springs move the body; the wheels stay on the road.
+			n.transform = Transform3D(level * Basis(Vector3.UP, c.bend if i < 2 else 0.0) * Basis(Vector3.BACK, -c.seen) * (w[1] as Basis), level * (w[2] as Vector3))
+			var d := c.blur[i] as MeshInstance3D
+			d.visible = b > .02
+			if b > .02: (d.material_override as StandardMaterial3D).albedo_color.a = b
+
+## A car standing still or crawling close enough to get into.
+func within_reach(p: Vector3, reach: float) -> Car:
+	var best: Car = null
+	for c in cars:
+		if c.v > 2.5 or c.node.position.distance_squared_to(p) > 36.0: continue
+		var d := Vehicle.box_distance(c.node.global_transform, c.spec, p)
+		if d < reach:
+			reach = d
+			best = c
+	return best
+
+## Swaps an ambient car for a drivable one and lets its driver walk away.
+func take(c: Car) -> Vehicle:
+	if not c in cars: return null
+	var v := Vehicle.new().setup(c.model, c.color)
+	v.position = c.node.position + Vector3.UP * .06
+	v.rotation.y = c.node.rotation.y
+	v.set_meta("slot", -1)
+	cars.erase(c)
+	c.node.queue_free()
+	add_child(v)
+	v.reset_physics_interpolation()
+	parked.append(v)
+	if World.scene: World.scene.crowd.evict(c.who, v.global_transform * Vector3(float(c.spec.width) * .5 + .7, 0, v.seat().z), v.global_position)
+	Sfx.at("horn", v.global_position, -14.0)
+	return v
 
 func _busy(n: int, me: Car) -> bool:
 	if signals.has_signal_at(n):
@@ -265,7 +339,6 @@ func _park(p: Vector2) -> void:
 			var v := Vehicle.new().setup(MIX[(h >> 4) % 10], Businesses.PAINTS.values()[(h >> 8) % 8])
 			v.position = Vector3(q.x, .30, q.y)
 			v.rotation.y = atan2(-d.x * side, -d.y * side)
-			v.owned_id = "locked" if (h >> 12) % 3 else ""
 			v.set_meta("slot", key)
 			add_child(v)
 			parked.append(v)

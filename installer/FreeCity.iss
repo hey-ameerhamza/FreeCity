@@ -1,6 +1,9 @@
-; Windows installer. Build: ISCC.exe /DVersion=0.1.0 installer\FreeCity.iss
+; Windows installer. Build: ISCC.exe /DVersion=0.2.0 installer\FreeCity.iss
+#ifndef Src
+  #define Src "..\build\windows"
+#endif
 #ifndef Version
-  #define Version "0.1.0"
+  #define Version "0.2.0"
 #endif
 [Setup]
 AppId={{6E1B7C52-6A0B-4E57-9B7E-3F0C4D7A21F6}
@@ -30,8 +33,8 @@ WizardStyle=modern
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\build\windows\FreeCity.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\windows\FreeCity.pck"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Src}\FreeCity.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Src}\FreeCity.pck"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\game\CREDITS.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]

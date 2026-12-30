@@ -15,7 +15,12 @@ float line(float x, float at, float w, float px) {
 }
 
 void fragment() {
-	vec3 c = texture(albedo_tex, vec3(wpos.xz / 4.0, layer)).rgb;
+	// Two scales of the same asphalt, softened: no visible repeat, and cracks stay
+	// hairlines instead of ink.
+	vec3 c = mix(texture(albedo_tex, vec3(wpos.xz / 4.0, layer)).rgb, texture(albedo_tex, vec3(wpos.zx / 9.7 + 0.37, layer)).rgb, 0.40);
+	vec3 even = textureLod(albedo_tex, vec3(wpos.xz / 4.0, layer), 7.0).rgb;
+	c = max(mix(even, c, 0.72), even * 0.55);
+	c *= vec3(1.10, 1.06, 1.0);
 	float macro = vnoise(wpos.xz * 0.12);
 	c *= mix(0.62, 0.92, macro);
 	float half_w = UV2.x, len = UV2.y;

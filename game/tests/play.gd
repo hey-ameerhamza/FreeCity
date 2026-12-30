@@ -521,3 +521,248 @@ func part_press() -> void:
 		await secs(1.0)
 		await shot("press_interior")
 	finished = true
+
+## A camera of our own, looking at a point on a car.
+var _spy: Camera3D
+func spy(v: Node3D, from: Vector3, at: Vector3, n: String, fov := 45.0) -> void:
+	if _spy == null:
+		_spy = Camera3D.new()
+		add_child(_spy)
+	_spy.fov = fov
+	_spy.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	var x := v.get_global_transform_interpolated()
+	_spy.global_position = x * from
+	_spy.look_at(x * at)
+	_spy.make_current()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await shot(n)
+	pl.cam.make_current()
+
+func hud_says(t: String) -> bool:
+	for l: Label in Game.hud.find_children("*", "Label", true, false):
+		if l.is_visible_in_tree() and t in l.text: return true
+	return false
+
+## Getting to, into, and out of cars; wheels, steering wheel and cockpit.
+func part_f() -> void:
+	await enter()
+	boot.world.sky.hour = 11.0
+	var tr: Traffic = boot.world.traffic
+	for i in 40:
+		if tr.parked.size(): break
+		await secs(.25)
+	var v: Vehicle = tr.parked[0]
+	var bad := 0
+	# Every side of the car, at arm's length, must offer it.
+	for q: Vector3 in [Vector3(-1.9, 0, 0), Vector3(1.9, 0, 0), Vector3(0, 0, -3.4), Vector3(0, 0, 3.4), Vector3(-1.9, 0, 1.8)]:
+		pl.teleport(v.global_transform * (q + Vector3(0, .3, 0)))
+		await secs(.35)
+		if pl.near_vehicle == null or not hud_says("Drive"):
+			bad += 1
+			print("  no prompt at ", q)
+	check(bad == 0, "every side of a parked car offers it")
+	pl.teleport(v.global_transform * Vector3(-2.3, .3, 1.6))
+	pl.yaw = v.global_rotation.y - .5
+	await secs(.4)
+	await shot("f_prompt")
+	press("vehicle")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check(pl.vehicle == v, "the vehicle key gets in")
+	for i in 5:
+		await secs(.18)
+		await spy(v, Vector3(-3.6, 1.7, 1.9), Vector3(-.6, .8, 0), "f_in%d" % i)
+	await secs(1.0)
+	check(pl._board >= 1.0 and v.door < .01, "seated with the door shut")
+	await spy(v, Vector3(-2.6, 1.25, -1.6), Vector3(-.3, .85, .1), "f_seated")
+	if not pl.first_person: pl.toggle_camera()
+	await secs(.5)
+	await shot("f_cock")
+	# Steering: turning left must turn the top of the wheel to the driver's left.
+	var sw := v._steering
+	var rim := sw.global_basis.inverse() * v.global_basis.y
+	pl.test_input = {"move_left": 1.0}
+	await secs(.12)
+	var rim_x := v.global_basis.x.dot(sw.global_basis * rim)
+	check(v.wheel_angle > .05 and rim_x < -.03, "wheel top goes to the driver's left when steering left (%.2f)" % rim_x)
+	await secs(.8)
+	await shot("f_cock_left")
+	check(v.steer > .2 and v.wheel_angle > 1.0, "steering wheel turns well past the road wheels (%.0f / %.0f deg)" % [rad_to_deg(v.wheel_angle), rad_to_deg(v.steer)])
+	check(v.wheel_nodes[0].basis.get_euler().y > v.wheel_nodes[1].basis.get_euler().y, "inside front wheel turns more")
+	await spy(v, Vector3(-3.4, 1.0, -3.6), Vector3(0, .45, -.6), "f_wheels")
+	pl.test_input = {"move_forward": 1.0}
+	await secs(.5)
+	# The top of a tyre must move the way the car is going.
+	var tread := v.wheel_nodes[2].global_basis.inverse() * v.global_basis.y
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check((v.wheel_nodes[2].global_basis * tread).dot(-v.global_basis.z) > .01, "wheels roll forwards")
+	await secs(1.0)
+	await shot("f_cock_drive")
+	var gap := 0.0
+	for i in 20:
+		await RenderingServer.frame_post_draw
+		var hub: Vector3 = v.get_global_transform_interpolated() * (v.global_transform.affine_inverse() * v._steering.global_position)
+		for sd: String in ["l", "r"]:
+			var hand: Vector3 = pl.human.skel.global_transform * pl.human.skel.get_bone_global_pose(pl.human._b["hand_" + sd][0]).origin
+			gap = maxf(gap, absf(hand.distance_to(hub) - .22))
+	check(pl.human.top_level and gap < .06, "hands stay on the rim at %d km/h (%.3f m off)" % [v.kmh(), gap])
+	await spy(v, Vector3(-4.2, .9, -1.2), Vector3(0, .5, 0), "f_roll")
+	await fps("cockpit")
+	pl.test_input = {"move_back": 1.0}
+	for i in 60:
+		await secs(.05)
+		if i % 4 == 0: print("  brake %d km/h pitch %.1f y %.2f comp %.2f %.2f" % [v.kmh(), rad_to_deg(v.global_rotation.x), v.global_position.y, v._comp[0], v._comp[2]])
+		if v.kmh() < 3: break
+	pl.test_input = {"jump": 1.0}
+	await secs(.6)
+	pl.test_input = {}
+	pl.toggle_camera()
+	print("  stopped, pitch %.1f y %.2f at %s" % [rad_to_deg(v.global_rotation.x), v.global_position.y, v.global_position])
+	for o in tr.cars: if o.node.position.distance_to(v.global_position) < 8: print("  traffic car ", v.to_local(o.node.position), " v ", o.v)
+	for o in tr.parked: if o != v and o.global_position.distance_to(v.global_position) < 8: print("  parked car ", v.to_local(o.global_position))
+	await spy(v, Vector3(-9, 3, 0), Vector3(0, .8, 0), "f_stop")
+	press("vehicle")
+	var jolt := 0.0
+	for i in 5:
+		for k in 6:
+			await get_tree().physics_frame
+			jolt = maxf(jolt, v.linear_velocity.length() + v.angular_velocity.length())
+		await spy(v, Vector3(-3.8, 1.6, 1.4), Vector3(-.8, .8, 0), "f_out%d" % i)
+	await secs(1.2)
+	check(jolt < .3, "getting out leaves the car undisturbed (%.2f)" % jolt)
+	check(v.global_basis.y.y > .985, "car stands level (%.2f)" % v.global_basis.y.y)
+	check(pl.vehicle == null and pl._alight >= 1.0 and v.door < .01, "out, door shut")
+	# Stand in front of a car in traffic: it stops and can be taken.
+	var c: Traffic.Car = null
+	for i in 80:
+		for o in tr.cars: if not o.turn and o.length - o.s > 30 and o.v > 3: c = o
+		if c: break
+		await secs(.2)
+	check(c != null, "found a car in traffic")
+	if c:
+		var v0 := c.v
+		var room := c.v * c.v / 9.0 + 5.0   # what a driver paying attention needs
+		print("  stepping out %.0f m ahead of a car at %.0f km/h" % [room, c.v * 3.6])
+		pl.teleport(c.node.global_transform * Vector3(0, .3, -c.half - room))
+		await secs(1.5 + v0 / 4.0)
+		var near := c.node.global_transform * Vector3(0, .3, -c.half - 1.0)
+		pl.teleport(near)
+		await secs(.3)
+		check(pl.near_traffic == c and hud_says("Take"), "a stopped traffic car is offered (v %.1f)" % c.v)
+		await spy(c.node, Vector3(-3.2, 1.3, -3.4), Vector3(0, .7, 0), "f_traffic")
+		for sk: Skeleton3D in boot.world.find_children("*", "Skeleton3D", true, false):
+			var h := sk.get_parent()
+			while h and not h is Human: h = h.get_parent()
+			if h == null: continue
+			for b: String in ["ball_l", "ball_r"]:
+				var at := c.node.to_local(sk.global_transform * sk.get_bone_global_pose(h._b[b][0]).origin)
+				if absf(at.x) < c.spec.width * .5 + .3 and absf(at.z) < c.half: print("  FEET %s %s %s mode %d in %s parent %s" % [h.who, b, at, h.mode, c.model, h.get_parent()])
+		var people: int = boot.world.crowd.all.size()
+		press("vehicle")
+		await secs(.7)
+		check(pl.vehicle != null and boot.world.crowd.all.size() > people, "taken, and its driver is on foot")
+		await secs(1.4)
+		await shot("f_taken")
+	finished = true
+
+## Every model with its driver aboard: nobody through the roof, view from the seat.
+func part_g() -> void:
+	await enter()
+	boot.world.sky.hour = 11.0
+	var home := pl.global_position + Vector3(0, .1, 0)
+	# Everyone in the cast, in every car, seated the way traffic seats them.
+	var out_of := 0
+	for m: String in Businesses.VEHICLES:
+		var sp := Vehicle.spec_of(m)
+		var made := Vehicle.make_visual(m, Color.WHITE)
+		var car := Node3D.new()
+		car.add_child(made[0])
+		add_child(car)
+		car.global_position = Vector3(0, 60, 0)
+		car.rotation.y = 2.0
+		for w: String in Human.CAST:
+			var drv := Traffic.seat_driver(made[0], sp, w)
+			for b: String in ["ball_l", "ball_r", "hand_l", "hand_r", "head"]:
+				var at := car.to_local(drv.skel.global_transform * drv.skel.get_bone_global_pose(drv._b[b][0]).origin)
+				if absf(at.x) > sp.width * .5 - .1 or at.y < float(sp.seat[1]) - .32 or at.y > sp.height - .12 or at.z < float(sp.seat[2]) - 1.15:
+					out_of += 1
+					print("  %s in %s: %s at %s" % [w, m, b, at])
+			drv.free()
+		car.queue_free()
+	check(out_of == 0, "all ten people fit all six cars")
+	await secs(1.2)
+	await spy(pl, Vector3(-1.6, 1.4, -2.6), Vector3(0, .95, 0), "g_idle", 40)
+	for m: String in Businesses.VEHICLES:
+		var at := Vector3(-24.5, 0, -300)
+		var v := Vehicle.new().setup(m, Color(.35, .05, .05))
+		v.position = at + Vector3(0, .4, 0)
+		boot.world.add_child(v)
+		pl.teleport(at + Vector3(-3, .3, 0))
+		await secs(.5)
+		pl.enter_vehicle(v)
+		if pl.first_person: pl.toggle_camera()
+		await secs(1.8)
+		var sk := pl.human.skel
+		var head := sk.global_transform * sk.get_bone_global_pose(pl.human._b.head[0]).origin
+		var top := v.to_local(head).y + .21
+		check(top < float(v.spec.height) + .01, "%s: head under the roof (%.2f of %.2f)" % [m, top, v.spec.height])
+		var low := 9.0
+		for b: String in ["ball_l", "ball_r", "foot_l", "foot_r"]: low = minf(low, v.to_local(sk.global_transform * sk.get_bone_global_pose(pl.human._b[b][0]).origin).y)
+		check(low > float(v.spec.seat[1]) - .32, "%s: feet inside, on the floor (%.2f, floor %.2f)" % [m, low, float(v.spec.seat[1]) - .32])
+		check(v.global_basis.y.y > .98, "%s stands level" % m)
+		await spy(v, Vector3(-3.4, 1.5, -3.8), Vector3(0, .65, 0), "g_" + m)
+		pl.toggle_camera()
+		await secs(.4)
+		await shot("g_in_" + m)
+		pl.toggle_camera()
+		pl.leave_vehicle()
+		await secs(1.3)
+		v.queue_free()
+	pl.teleport(home)
+	finished = true
+
+## Traffic drivers must be drawn where they sit, whatever the renderer.
+func part_h() -> void:
+	await enter()
+	boot.world.sky.hour = 11.0
+	var tr: Traffic = boot.world.traffic
+	tr.target = 10
+	await secs(4.0)
+	var off := 0
+	var seen := {}
+	var last := {}
+	var sideways := 0
+	for t in 24:
+		await secs(.35)
+		for c in tr.cars:
+			var drv: Human = null
+			for n in c.vis.get_children(): if n is Human: drv = n
+			# Nose first: front left wheel at the front left, and travelling that way.
+			var fl := c.node.to_local((c.wheels[0][0] as Node3D).global_position)
+			var way: Vector3 = c.node.position - last.get(c, c.node.position)
+			last[c] = c.node.position
+			if fl.z > -1.0 or fl.x > -.5 or (not c.turn and way.length() > 1.0 and way.normalized().dot(-c.node.global_basis.z) < .95): sideways += 1
+			var a := c.node.get_global_transform_interpolated().affine_inverse() * drv.skel.get_global_transform_interpolated()
+			var b := c.node.global_transform.affine_inverse() * drv.skel.global_transform
+			if a.origin.distance_to(b.origin) > .05 or a.basis.z.angle_to(b.basis.z) > .1:
+				off += 1
+				if off < 6: print("  drawn off: %s in %s by %.2f m, turn %.2f, car v %.1f yaw %.2f" % [c.who, c.model, a.origin.distance_to(b.origin), a.basis.z.angle_to(b.basis.z), c.v, c.node.rotation.y])
+			if not seen.has(c.model) and c.node.position.distance_to(pl.global_position) < 160 and seen.size() < 6:
+				seen[c.model] = true
+				await spy(c.node, Vector3(-3.2, 1.6, -3.0), Vector3(0, .8, 0), "h%d" % seen.size())
+				print("  shot h%d %s %s" % [seen.size(), c.model, c.who])
+	for c in tr.cars: c.stun = 1000.0
+	await secs(1.0)
+	var near := tr.cars.filter(func(c: Traffic.Car) -> bool: return c.node.position.distance_to(pl.global_position) < 200)
+	for i in mini(9, near.size()):
+		var c: Traffic.Car = near[i]
+		if not c in tr.cars: continue
+		pl.teleport(c.node.global_transform * Vector3(0, .3, -c.half - 1.0))
+		await secs(.35)
+		await spy(c.node, Vector3(-3.2, 1.3, -3.4), Vector3(0, .7, 0), "hs%d" % i)
+		print("  stopped hs%d %s %s" % [i, c.model, c.who])
+	check(off == 0, "drivers are drawn in their seats")
+	check(sideways == 0, "traffic drives nose first (%d wrong)" % sideways)
+	finished = true

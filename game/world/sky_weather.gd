@@ -47,12 +47,13 @@ func _ready() -> void:
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	# Sky from above, street bounce from below: surfaces keep their shape in shade.
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
-	env.adjustment_saturation = 1.12
+	env.adjustment_saturation = 1.04
 	env.fog_enabled = true
 	env.fog_sky_affect = 0.0
 	env.fog_aerial_perspective = 0.35
@@ -180,10 +181,10 @@ func apply() -> void:
 	sun.look_at_from_position(Vector3.ZERO, -light_dir, Vector3.UP if absf(light_dir.y) < .99 else Vector3.RIGHT)
 	var warm := Color(1.0, .74, .54).lerp(Color(1.0, .955, .88), smoothstep(.02, .42, el))
 	sun.light_color = warm if up else Color(.50, .62, .92)
-	sun.light_energy = (smoothstep(-.05, .16, el) * 1.75 * lerpf(.10, 1.0, clear)) if up else .10 * clear * smoothstep(.05, .2, -el)
+	sun.light_energy = (smoothstep(-.05, .16, el) * 2.15 * lerpf(.10, 1.0, clear)) if up else .10 * clear * smoothstep(.05, .2, -el)
 	sun.shadow_opacity = lerpf(.35, 1.0, clear)
-	var zen := Color(.022, .032, .062).lerp(Color(.13, .27, .50), day).lerp(Color(.10, .13, .26), low * .6)
-	var hor := Color(.085, .092, .125).lerp(Color(.52, .66, .80), day).lerp(Color(.80, .54, .38), low * .75)
+	var zen := Color(.022, .032, .062).lerp(Color(.16, .29, .49), day).lerp(Color(.10, .13, .26), low * .6)
+	var hor := Color(.085, .092, .125).lerp(Color(.62, .70, .77), day).lerp(Color(.80, .54, .38), low * .75)
 	var grey := (Color(.125, .115, .118).lerp(Color(.50, .54, .58), day)).lerp(Color(.40, .33, .32), low * .5)
 	zen = zen.lerp(grey * .72, _cover * .85)
 	hor = hor.lerp(grey, _cover * .85)
@@ -193,18 +194,21 @@ func apply() -> void:
 	_sky.set_shader_parameter("sun_tint", Color(warm.r, warm.g, warm.b) * smoothstep(-.14, .05, el) * clear)
 	_sky.set_shader_parameter("cloud_light", Color(.030, .034, .048).lerp(Color(.92, .93, .95), day).lerp(Color(.95, .58, .40), low * .8).lerp(grey * 1.15, _cover * .7))
 	_sky.set_shader_parameter("cloud_shade", Color(.012, .014, .020).lerp(Color(.50, .55, .62), day).lerp(Color(.36, .25, .30), low * .8).lerp(grey * .62, _cover * .7))
+	var bounce := Color(.60, .55, .48) * hor.get_luminance() * 1.05 + Color(warm.r, warm.g, warm.b) * smoothstep(-.02, .4, el) * clear * .13
+	_sky.set_shader_parameter("street", bounce.lerp(Color(.115, .095, .075), night))
 	_sky.set_shader_parameter("stars", night * clear)
 	_sky.set_shader_parameter("cover", _cover)
 	_sky.set_shader_parameter("flash", _flash * _flash)
 	# Skylight plus bounce from streets and walls, which a sky-only ambient misses.
 	env.ambient_light_color = hor.lerp(zen, .35).lerp(Color(.62, .57, .50) * hor.get_luminance() * 1.7, .55)
-	env.ambient_light_sky_contribution = .35
-	env.ambient_light_color = env.ambient_light_color.lerp(Color(.38, .43, .58), night * .8)
-	env.ambient_light_energy = lerpf(1.25, 1.5, day) + low * .55
+	env.ambient_light_sky_contribution = lerpf(.35, .62, day)
+	env.ambient_light_color = env.ambient_light_color.lerp(Color(.44, .47, .58), night * .8)
+	env.ambient_light_energy = lerpf(2.6, 1.6, day) + low * .75
 	env.fog_light_color = hor
 	env.fog_light_energy = .9
 	env.fog_density = _fog
-	env.tonemap_exposure = lerpf(1.35, 1.12, day)
+	# Eyes and cameras open up under cloud and at dusk.
+	env.tonemap_exposure = lerpf(1.45, 1.16, day) + _cover * .34 * day + low * .30
 	World.wetness = _wet
 	World.hour = hour
 	World.night = night

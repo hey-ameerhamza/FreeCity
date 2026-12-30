@@ -226,8 +226,14 @@ func _process(_dt: float) -> void:
 	var key := ""
 	var t := ""
 	if pl.seated: key = "interact"; t = "Stand up"
-	elif pl.focus and is_instance_valid(pl.focus): key = "interact"; t = pl.focus.prompt
-	elif pl.near_vehicle and is_instance_valid(pl.near_vehicle): key = "vehicle"; t = "Drive %s" % Businesses.VEHICLES[pl.near_vehicle.model].name
+	else:
+		var ride := ""
+		if pl.near_vehicle and is_instance_valid(pl.near_vehicle): ride = "Drive %s" % Businesses.VEHICLES[pl.near_vehicle.model].name
+		elif pl.near_traffic: ride = "Take %s" % Businesses.VEHICLES[pl.near_traffic.model].name
+		if pl.focus and is_instance_valid(pl.focus):
+			key = "interact"
+			t = pl.focus.prompt + ("      %s  %s" % [Settings.key_name("vehicle"), ride] if ride != "" else "")
+		elif ride != "": key = "vehicle"; t = ride
 	_prompt.visible = t != ""
 	if t != "":
 		_prompt_t.text = t

@@ -4,8 +4,8 @@ extends CharacterBody3D
 
 signal vehicle_changed(v: Vehicle)
 const WALK := 1.75
-const JOG := 3.9
-const SPRINT := 6.1
+const JOG := 3.5
+const SPRINT := 5.9
 var human: Human
 var cam := Camera3D.new()
 var vehicle: Vehicle = null
@@ -15,6 +15,7 @@ var stamina := 100.0
 var focus: Interactable = null
 var seated: Node3D = null
 var near_vehicle: Vehicle = null
+var near_traffic: Traffic.Car = null   ## a stopped car in traffic we could take
 var yaw := 0.0
 var pitch := -.12
 var torch := SpotLight3D.new()
@@ -27,6 +28,13 @@ var _shake := 0.0
 var _scan := 0.0
 var _last := Vector3.ZERO
 var _cam_pos := Vector3.ZERO
+var _board := 1.0             ## 0..1 getting in; 1 = settled
+var _alight := 1.0            ## 0..1 getting out
+var _from := Transform3D.IDENTITY
+var _left: Vehicle = null
+var _ghost: Vehicle = null    ## car we just left and must not bump yet
+const BOARD_TIME := 1.45
+const ALIGHT_TIME := 1.1
 
 func _ready() -> void:
 	collision_layer = 2
@@ -89,31 +97,42 @@ func toggle_camera() -> void:
 	_apply_view()
 
 func _apply_view() -> void:
-	human.set_head_visible(not first_person)
+	# While climbing in or out the camera stays outside, so show the whole person.
+	human.set_head_visible(not first_person or (vehicle != null and _board < .82))
 
 func interact() -> void:
 	if seated: stand()
 	elif focus and is_instance_valid(focus) and focus.enabled and focus.action.is_valid(): focus.action.call()
+	elif vehicle == null: use_vehicle()   # E works on cars too when nothing else is in reach
 
 func use_vehicle() -> void:
-	if vehicle: leave_vehicle()
+	if vehicle:
+		if _board >= 1.0: leave_vehicle()
+	elif _alight < 1.0: return
 	elif near_vehicle and is_instance_valid(near_vehicle): enter_vehicle(near_vehicle)
+	elif near_traffic and World.scene:
+		var v: Vehicle = World.scene.traffic.take(near_traffic)
+		if v: enter_vehicle(v)
 
 func enter_vehicle(v: Vehicle) -> bool:
 	if v.driver != null or seated: return false
-	if v.owned_id == "locked":
-		Game.toast.emit("Locked", "This car belongs to someone else.", "warn")
-		return false
+	_from = human.global_transform
+	_detach(true)
+	_board = 0.0
+	_alight = 1.0
 	vehicle = v
 	v.driver = self
+	if _ghost and is_instance_valid(_ghost):
+		remove_collision_exception_with(_ghost)
+		_ghost.remove_collision_exception_with(self)
+	_ghost = null
 	v.sleeping = false
 	v.lights = World.night > .4
 
 	collision_layer = 0
-	human.mode = Human.Mode.DRIVE
 	yaw = v.global_rotation.y
 	pitch = -.14
-	Sfx.at("door", v.global_position, -4)
+	_apply_view()
 	if not v.impact.is_connected(_on_impact): v.impact.connect(_on_impact)
 	vehicle_changed.emit(v)
 	return true
@@ -129,7 +148,8 @@ func leave_vehicle() -> void:
 	if v.kmh() > 25.0:
 		Game.toast.emit("Slow down", "You can't step out at this speed.", "warn")
 		return
-	var side: Vector3 = v.global_transform * Vector3(-v.spec.width * .5 - .55, .1, v.seat().z)
+	var side: Vector3 = v.global_transform * (v.door_spot() + Vector3(-.13, .1, 0))
+	var near_door := true
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = SphereShape3D.new()
 	q.shape.radius = .3
@@ -137,20 +157,31 @@ func leave_vehicle() -> void:
 	q.collision_mask = 1 | 4
 	if get_world_3d().direct_space_state.intersect_shape(q, 1).size() > 0:
 		side = v.global_transform * Vector3(v.spec.width * .5 + .55, .1, v.seat().z)
+		near_door = false
 	v.driver = null
 	v.throttle = 0
 	v.brake = 0
 	v.steer_in = 0
 	v.handbrake = false
 	vehicle = null
-	collision_layer = 2
+	# Turning solid while the physics engine still has us inside the car would
+	# throw the car into the air, so wait until we are well clear of it.
+	_ghost = v
+	add_collision_exception_with(v)
+	v.add_collision_exception_with(self)
 	global_position = side
 	velocity = Vector3.ZERO
-	human.rotation = Vector3(0, v.global_rotation.y, 0)
-	human.position = Vector3.ZERO
-	human.mode = Human.Mode.MOVE
+	_detach(false)
+	human.transform = Transform3D(Basis(Vector3.UP, v.global_rotation.y), Vector3.ZERO)
 	reset_physics_interpolation()
+	v.show_dash(false)
+	human.wheel = null
+	_left = v
+	_alight = 0.0 if near_door and v.kmh() < 6.0 else 1.0   # step out properly, or just get clear
+	if _alight >= 1.0: human.mode = Human.Mode.MOVE
+	else: _detach(true)
 	Sfx.at("door", v.global_position, -4)
+	_apply_view()
 	vehicle_changed.emit(null)
 
 func sit(spot: Node3D) -> void:
@@ -195,11 +226,21 @@ func teleport(at: Vector3) -> void:
 	velocity = Vector3.ZERO
 	reset_physics_interpolation()
 
+func _solidify() -> void:
+	if collision_layer == 0 and vehicle == null: collision_layer = 2
+	if _ghost == null: return
+	if not is_instance_valid(_ghost): _ghost = null
+	elif vehicle == null and _alight >= 1.0 and _ghost.distance_to(global_position) > .36:
+		remove_collision_exception_with(_ghost)
+		_ghost.remove_collision_exception_with(self)
+		_ghost = null
+
 func _physics_process(dt: float) -> void:
+	_solidify()
 	if vehicle:
 		_drive(dt)
 		return
-	if seated: return
+	if seated or _alight < 1.0: return
 	var x := _axis("move_left", "move_right")
 	var z := _axis("move_forward", "move_back")
 	var wish := Vector2(x, z).limit_length(1.0)
@@ -254,6 +295,11 @@ func _rescue() -> void:
 
 func _drive(dt: float) -> void:
 	var v := vehicle
+	if _board < .86:
+		v.throttle = 0.0
+		v.handbrake = true
+		global_position = v.global_position
+		return
 	var f := _axis("move_back", "move_forward")
 	v.throttle = move_toward(v.throttle, maxf(0, f), dt * 4.0)
 	v.brake = move_toward(v.brake, maxf(0, -f), dt * 6.0)
@@ -273,8 +319,15 @@ func _drive(dt: float) -> void:
 func _process(dt: float) -> void:
 	if vehicle:
 		var x := vehicle.get_global_transform_interpolated() if vehicle.is_physics_interpolated() else vehicle.global_transform
-		human.global_transform = x * Transform3D(Basis.IDENTITY, vehicle.seat() + Vector3(0, -human._hip + .02, .04))
-		human.steer = vehicle.steer * 2.0
+		var sit := x * Transform3D(Basis.IDENTITY, vehicle.seat() + human.seat_offset(vehicle.spec))
+		if _board < 1.0:
+			_getting_in(dt, x, sit)
+		else:
+			human.mode = Human.Mode.DRIVE
+			human.speed = 0.0
+			human.global_transform = sit
+		if _board > .8: vehicle.pose_driver(human)
+	elif _alight < 1.0: _getting_out(dt)
 	elif seated: human.position = Vector3(0, -human._hip, 0)
 	else: human.position = Vector3.ZERO
 	human.look_pitch = pitch
@@ -284,6 +337,64 @@ func _process(dt: float) -> void:
 	if _scan <= 0.0:
 		_scan = .12
 		_find_focus()
+
+## Walk to the door, open it, swing in, pull it shut.
+func _getting_in(dt: float, x: Transform3D, sit: Transform3D) -> void:
+	var was := _board
+	_board = minf(1.0, _board + dt / BOARD_TIME)
+	var up := _from.origin.y
+	var spot := x * vehicle.door_spot()
+	spot.y = up
+	var stand := Transform3D(Basis(Vector3.UP, x.basis.get_euler().y - .55), spot)
+	if _board < .30:
+		var u := smoothstep(0.0, .30, _board)
+		var p := _from.origin.lerp(spot, u)
+		human.mode = Human.Mode.MOVE
+		human.speed = _from.origin.distance_to(spot) / (.30 * BOARD_TIME) * .8
+		human.global_transform = Transform3D(Basis(_from.basis.get_rotation_quaternion().slerp(stand.basis.get_rotation_quaternion(), u)), p)
+	else:
+		var u := smoothstep(.36, .82, _board)
+		human.speed = 0.0
+		human.mode = Human.Mode.DRIVE if _board > .40 else Human.Mode.MOVE
+		# In through the opening: hips go sideways first, then down and round.
+		var side := smoothstep(.30, .74, _board)
+		var p := Vector3(0, lerpf(stand.origin.y, sit.origin.y, u), 0)
+		var flat := stand.origin.lerp(sit.origin, side)
+		human.global_transform = Transform3D(Basis(stand.basis.get_rotation_quaternion().slerp(sit.basis.get_rotation_quaternion(), u)), Vector3(flat.x, p.y, flat.z))
+	if was <= .12 and _board > .12: Sfx.at("door", spot, -8, 1.25)
+	if was <= .80 and _board > .80: Sfx.at("door", spot, -4)
+	vehicle.door_to = 1.0 if _board > .10 and _board < .74 else 0.0
+	if _board >= 1.0: _apply_view()
+
+## In and around cars the body is placed in the world every frame. Left as a child,
+## it would also pick up the engine's own smoothing of the player and slide off the wheel.
+func _detach(on: bool) -> void:
+	human.top_level = on
+	human.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF if on else Node.PHYSICS_INTERPOLATION_MODE_INHERIT
+
+func _getting_out(dt: float) -> void:
+	_alight = minf(1.0, _alight + dt / ALIGHT_TIME)
+	if not is_instance_valid(_left):
+		_alight = 1.0
+	else:
+		var x := _left.get_global_transform_interpolated()
+		var sit := x * Transform3D(Basis.IDENTITY, _left.seat() + human.seat_offset(_left.spec))
+		var end := Transform3D(Basis(Vector3.UP, x.basis.get_euler().y + .5), global_position)
+		var u := smoothstep(.18, .72, _alight)
+		var q := sit.basis.get_rotation_quaternion().slerp(end.basis.get_rotation_quaternion(), u)
+		var flat := sit.origin.lerp(end.origin, smoothstep(.22, .85, _alight))
+		human.global_transform = Transform3D(Basis(q), Vector3(flat.x, lerpf(sit.origin.y, end.origin.y, u), flat.z))
+		human.mode = Human.Mode.DRIVE if _alight < .30 else Human.Mode.MOVE
+		human.speed = 0.0
+		_left.door_to = 1.0 if _alight < .80 else 0.0
+	if _alight >= 1.0:
+		var h := human.global_rotation.y
+		human.mode = Human.Mode.MOVE
+		_detach(false)
+		human.transform = Transform3D(Basis(Vector3.UP, h), Vector3.ZERO)
+		human.reset_physics_interpolation()
+		if is_instance_valid(_left): Sfx.at("door", _left.global_position, -4)
+		_left = null
 
 func _camera(dt: float) -> void:
 	_look_idle += dt
@@ -298,7 +409,8 @@ func _camera(dt: float) -> void:
 			var back := 0.0 if vehicle.forward_speed() > -1.5 else PI
 			yaw = lerp_angle(yaw, x.basis.get_euler().y + back, 1.0 - exp(-dt * 3.2))
 			pitch = lerpf(pitch, -.13, 1.0 - exp(-dt * 2.0))
-		if first_person:
+		vehicle.show_dash(first_person and _board >= 1.0)
+		if first_person and _board >= .82:
 			var rel := wrapf(yaw - x.basis.get_euler().y, -PI, PI)
 			cam.global_transform = x * Transform3D(Basis(Vector3.UP, clampf(rel, -2.2, 2.2)) * Basis(Vector3.RIGHT, clampf(pitch + .10, -.8, .6)), vehicle.eye() + jitter)
 			return
@@ -308,8 +420,8 @@ func _camera(dt: float) -> void:
 	cam.fov = lerpf(cam.fov, base + (5.0 if human.speed > 5.0 else 0.0), 1.0 - exp(-dt * 5))
 	var o := get_global_transform_interpolated().origin
 	if first_person:
-		var h := (1.63 if not seated else .66) + sin(human._phase * 2.0) * .018 * minf(human.speed, 4.0) * .4
-		cam.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch), o + Vector3.UP * h - Basis(Vector3.UP, yaw).z * .10)
+		var h := (1.63 if not seated else .66) + human.bob * .7 * float(not seated)
+		cam.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch), o + Vector3.UP * h - Basis(Vector3.UP, yaw).z * .14)
 		return
 	var shoulder := Basis(Vector3.UP, yaw).x * (.42 if not Game.indoors else .3)
 	_place(o + Vector3.UP * (1.52 if not seated else .75) + shoulder, 2.1 if Game.indoors else 3.3, dt, jitter, [get_rid()])
@@ -325,12 +437,13 @@ func _place(pivot: Vector3, want: float, dt: float, jitter: Vector3, skip: Array
 	var d := want if hit.is_empty() else maxf(.35, pivot.distance_to(hit.position) - .25)
 	_dist = d if d < _dist else lerpf(_dist, d, 1.0 - exp(-dt * 5.0))
 	cam.global_transform = Transform3D(b, pivot + b.z * _dist + b * jitter)
-	if vehicle == null: _hide_body(_dist < .85)
+	if vehicle == null: _hide_body(_dist < .85 and _alight >= 1.0)
 
 func _find_focus() -> void:
 	focus = null
 	near_vehicle = null
-	if vehicle or seated: return
+	near_traffic = null
+	if vehicle or seated or _alight < 1.0: return
 	var best := INF
 	var fwd := -Basis(Vector3.UP, yaw).z
 	for i: Interactable in get_tree().get_nodes_in_group("interact"):
@@ -344,9 +457,12 @@ func _find_focus() -> void:
 		if s < best:
 			best = s
 			focus = i
-	best = 3.4
+	# Reach is measured to the bodywork, so long cars work from either end.
+	best = 1.9
 	for v: Vehicle in get_tree().get_nodes_in_group("vehicles"):
-		var d := v.global_position.distance_to(global_position)
+		var d := v.distance_to(global_position)
+		if absf(v.global_position.y - global_position.y) > 2.0: continue
 		if v.driver == null and not v.remote and d < best:
 			best = d
 			near_vehicle = v
+	if near_vehicle == null and World.scene and World.scene.traffic: near_traffic = World.scene.traffic.within_reach(global_position, 1.9)

@@ -28,7 +28,7 @@ The game uses this local API by default.
 Set `config/version` in `game/project.godot`, then push a matching tag:
 
 ```
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 `.github/workflows/release.yml` tests the project, builds the installer and publishes it to GitHub Releases with a checksum.
@@ -37,7 +37,7 @@ To build locally, install the Windows export templates and Inno Setup 6:
 
 ```
 godot --headless --path game --export-release Windows ../build/windows/FreeCity.exe
-ISCC.exe /DVersion=0.1.0 installer\FreeCity.iss
+ISCC.exe /DVersion=0.2.0 installer\FreeCity.iss
 ```
 
 The installer isn't code signed. Windows SmartScreen will warn people until you sign it with a certificate.
