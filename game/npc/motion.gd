@@ -17,6 +17,8 @@ class Clip:
 	var y := PackedFloat32Array()     ## pelvis height, metres
 	var sway := PackedVector2Array()
 	var hit := -1.0                   ## seconds until a strike lands
+	var way := 0.0                    ## direction of travel, radians left of straight ahead
+	var touch := PackedByteArray()    ## bit 1: left foot planted, bit 2: right
 
 static var clips := {}
 static var leg := 1.0                 ## reference leg length
@@ -48,6 +50,9 @@ static func read(skel: Skeleton3D, path: String) -> void:
 		c.stride = float(s.stride) * leg
 		c.speed = c.stride / c.seconds
 		c.hit = float(s.get("hit", -1.0))
+		var way: Array = s.get("way", [0.0, 1.0])
+		c.way = atan2(way[0], way[1])
+		var feet: Array[Vector3] = []              # left, right for every frame: x, height, z
 		var free: bool = s.get("free", false)      # the feet leave the ground, or the body lies on it
 		var low := PackedFloat32Array()
 		var need := PackedFloat32Array()
@@ -70,6 +75,7 @@ static func read(skel: Skeleton3D, path: String) -> void:
 				var heel := g[t + 2] * Vector3(0, -ank.y, -.055)
 				var toe := g[t + 2] * Vector3(ball.x - ank.x, -ank.y, ball.z - ank.z)
 				m = minf(m, p.y + minf(heel.y, toe.y))
+				feet.append(Vector3(p.x, p.y + minf(heel.y, toe.y), p.z))
 			low.append(-m)
 			if free: need.append(_clearance(skel, g))
 			c.sway.append(Vector2(s.sway[f * 2], s.sway[f * 2 + 1]) * leg)
@@ -78,6 +84,18 @@ static func read(skel: Skeleton3D, path: String) -> void:
 			for f in c.frames: if float(s.hips[f]) > .8: off = maxf(off, low[f] - float(s.hips[f]) * leg)
 			for f in c.frames: c.y.append(maxf(float(s.hips[f]) * leg + off - .012, need[f]))
 		else: c.y = low
+		# A foot is planted while it is on the ground and, in a gait, travelling backwards.
+		var travel := Vector2(way[0], way[1])
+		for i in c.frames:
+			var bits := 0
+			for side in 2:
+				var at0 := feet[i * 2 + side]
+				var nx := (i + 1) % c.frames if c.stride > 0.0 else mini(i + 1, c.frames - 1)
+				var at1 := feet[nx * 2 + side]
+				var go := Vector2(at1.x - at0.x, at1.z - at0.z) / (c.seconds / c.frames)
+				if at0.y + c.y[i] > .035: continue
+				if go.dot(travel) < -.25 * c.speed if c.stride > 0.0 else go.length() < .35: bits |= 1 << side
+			c.touch.append(bits)
 		clips[id] = c
 
 ## Pelvis height at which no part of the body is below the ground.

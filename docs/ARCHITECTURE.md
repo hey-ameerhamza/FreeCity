@@ -22,6 +22,8 @@ Surfaces share two texture arrays, so a whole block draws in two or three calls.
 
 `game/assets/motion/motion.json` holds the clips. `tools/motion/build_motion.py` makes it from CMU BVH files and the Quaternius Universal Animation Library; its last section lists which frames of which take are used.
 
+The runtime remains compatible with older clip libraries: missing directional gaits and gestures use the shipped captures, while missing seated and crouch captures use pose fallbacks.
+
 `game/player/combat.gd` decides what a blow or bullet hits. Pedestrians have no physics bodies, so shots test them with a ray against each person's height and width (`Pedestrians.ray`). `game/weapons/weapon.gd` lists damage, ammunition and grip points for each weapon.
 
 ## Online play

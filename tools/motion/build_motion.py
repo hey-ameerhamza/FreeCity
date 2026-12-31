@@ -1,7 +1,7 @@
-"""Turns CMU motion-capture BVH files, and a few Quaternius Universal Animation
-Library clips, into compact pose clips for the game.
+"""Turns CMU and 100STYLE motion-capture BVH files, and Quaternius Universal
+Animation Library clips, into compact pose clips for the game.
 
-python build_motion.py <folder with .bvh files> <AnimationLibrary_Godot_Standard.glb> <out.json>
+python build_motion.py <CMU .bvh folder> <AnimationLibrary_Godot_Standard.glb> <UAL2_Standard.glb> <100STYLE Neutral folder> <out.json>
 
 Each clip stores, per frame, the model-space rotation of every tracked joint
 relative to the capture's T-pose, plus the hip height. Gaits are cut to one
@@ -10,7 +10,7 @@ Strikes are turned so the blow lands along +Z and record the moment it lands.
 """
 import json, math, struct, sys
 
-SRC, UAL, OUT = sys.argv[1:4]
+SRC, UAL, UAL2, STYLE, OUT = sys.argv[1:6]
 JOINTS = {"pelvis": "Hips", "spine_01": "LowerBack", "spine_02": "Spine", "spine_03": "Spine1", "neck_01": "Neck1", "head": "Head",
           "clavicle_l": "LeftShoulder", "upperarm_l": "LeftArm", "lowerarm_l": "LeftForeArm", "hand_l": "LeftHand",
           "clavicle_r": "RightShoulder", "upperarm_r": "RightArm", "lowerarm_r": "RightForeArm", "hand_r": "RightHand",
@@ -75,6 +75,34 @@ class Bvh:
                 g = G[j["p"]]; d = rot(g, off); p = P[j["p"]]
                 G.append(qmul(g, q)); P.append(tuple(a + b for a, b in zip(p, d)))
         return G, P
+
+
+class Style(Bvh):
+    """100STYLE skeleton under the joint names used above. Its T-pose has straight limbs."""
+    MAP = {"Hips": "Hips", "LowerBack": "Chest", "Spine": "Chest2", "Spine1": "Chest4", "Neck1": "Neck", "Head": "Head",
+           **{a + b: a + c for a in ("Left", "Right") for b, c in (("Shoulder", "Collar"), ("Arm", "Shoulder"), ("ForeArm", "Elbow"), ("Hand", "Wrist"), ("UpLeg", "Hip"), ("Leg", "Knee"), ("Foot", "Ankle"), ("ToeBase", "Toe"))}}
+
+    def __init__(self, path):
+        super().__init__(path); self.ix = {k: self.ix[v] for k, v in self.MAP.items()}
+
+    def cycle(self, f0, f1, n, dirs, flip=False):
+        """One stride, turned so that the body (not the travel) faces +Z. `flip` mirrors it."""
+        yaw = [rot(self.pose(f)[0][0], (0, 0, 1)) for f in range(f0, f1, 3)]; c = convert(self, f0, f1, n, True, math.atan2(sum(v[0] for v in yaw), sum(v[2] for v in yaw)))
+        A, B = self.pose(f0)[1][0], self.pose(f1)[1][0]; a = math.atan2(B[0] - A[0], B[2] - A[2]) - math.atan2(sum(v[0] for v in yaw), sum(v[2] for v in yaw)); c["way"] = [round(math.sin(a), 3), round(math.cos(a), 3)]
+        return self.fit(c, dirs, flip)
+
+    def fit(self, c, dirs, flip=False):
+        fix = {k: between(dirs[k], {"thigh": (0, -1, 0), "calf": (0, -1, 0)}.get(k.split("_")[0], (1 if k.endswith("_l") else -1, 0, 0))) for k in JOINTS if k.split("_")[0] in ("upperarm", "lowerarm", "hand", "thigh", "calf")}
+        n = c["frames"]; keys = [{k: tuple(c["rot"][k][i * 4:i * 4 + 4]) for k in JOINTS} for i in range(n)]
+        if flip:  # the other foot leads after half a cycle
+            h = n // 2; keys = [mirror(q) for q in keys]; keys = keys[h:] + keys[:h]; c["hips"] = c["hips"][h:] + c["hips"][:h]; c["sway"] = c["sway"][2 * h:] + c["sway"][:2 * h]
+            c["sway"] = [-v if i % 2 == 0 else v for i, v in enumerate(c["sway"])]; c["way"][0] *= -1
+            fix = {k: v for k, v in fix.items()}
+        # The actor watched the floor: bring the face up, shared between neck and head.
+        look = [rot(q["head"], (0, 0, 1)) for q in keys]; down = -math.degrees(math.atan2(sum(v[1] for v in look), sum(math.hypot(v[0], v[2]) for v in look))) - 3
+        for q in keys: q["neck_01"] = qmul(qaxis("X", -down * .5), q["neck_01"]); q["head"] = qmul(qaxis("X", -down), q["head"])
+        c["rot"] = {k: [round(x, 4) for q in keys for x in (qmul(q[k], fix[k]) if k in fix else q[k])] for k in JOINTS}
+        return c
 
 
 def rest_dirs(b):
@@ -202,6 +230,8 @@ class Glb:
                               "shoulder.R", "upper_arm.R", "forearm.R", "hand.R", "thigh.L", "shin.L", "foot.L", "toe.L", "thigh.R", "shin.R", "foot.R", "toe.R"]))
     NEXT = {"upperarm": "forearm", "lowerarm": "hand", "hand": "f_middle.01", "thigh": "shin", "calf": "foot", "foot": "toe"}
 
+    PRE, EXTRA, HIPJ = "DEF-", ["f_middle.01.L", "f_middle.01.R"], ("thigh.L", "shin.L", "foot.L")
+
     def __init__(self, path):
         d = open(path, "rb").read(); n = struct.unpack("<I", d[12:16])[0]; self.g = json.loads(d[20:20 + n]); self.bin = d[28 + n:]
         self.nodes = self.g["nodes"]; self.up = {c: i for i, x in enumerate(self.nodes) for c in x.get("children", [])}
@@ -230,23 +260,29 @@ class Glb:
                 u = self.up[i]; go(u); us = self.nodes[u].get("scale", (1, 1, 1)) if u not in self.up else (1, 1, 1)
                 G[i] = qmul(G[u], q); P[i] = tuple(a + b for a, b in zip(P[u], rot(G[u], tuple(x * y for x, y in zip(p, us)))))
             else: G[i], P[i] = q, p
-        for n in list(self.NAMES.values()) + ["f_middle.01.L", "f_middle.01.R"]: go(self.ix["DEF-" + n])
+        for n in list(self.NAMES.values()) + self.EXTRA: go(self.ix[self.PRE + n])
         return G, P
 
     def clip(self, name, dirs, t0=0.0, t1=None, hz=30, hit=None):
         """Same layout as convert(): rotations relative to the capture's T-pose."""
         T, TP = self.pose(self.tracks("A_TPose"), 0); tr = self.tracks(name); t1 = t1 or max(k[0][-1][0] for k in tr.values()); n = max(2, round((t1 - t0) * hz) + 1); fix = {}
-        at = lambda P, j: P[self.ix["DEF-" + j]]
+        at = lambda P, j: P[self.ix[self.PRE + j]]
         for k, j in self.NAMES.items():
             base = k.split("_")[0]
             if base in self.NEXT:
-                a, b = at(TP, j), at(TP, self.NEXT[base] + "." + j[-1]); d = tuple(y - x for x, y in zip(a, b)); fix[k] = between(dirs[k], d)
+                a, b = at(TP, j), at(TP, self.NEXT[base] + j[-2:]); d = tuple(y - x for x, y in zip(a, b)); fix[k] = between(dirs[k], d)
             else: fix[k] = (0, 0, 0, 1)
-        L = math.dist(at(TP, "thigh.L"), at(TP, "shin.L")) + math.dist(at(TP, "shin.L"), at(TP, "foot.L")); keys, hips, sway = [], [], []
+        a, b, c = (at(TP, j) for j in self.HIPJ); L = math.dist(a, b) + math.dist(b, c); keys, hips, sway = [], [], []
         for i in range(n):
-            G, P = self.pose(tr, t0 + (t1 - t0) * i / (n - 1)); h = at(P, "hips"); hips.append(round(h[1] / L, 4)); sway += [h[0] / L, h[2] / L]
-            keys.append({k: qmul(qmul(G[self.ix["DEF-" + j]], conj(T[self.ix["DEF-" + j]])), fix[k]) for k, j in self.NAMES.items()})
+            G, P = self.pose(tr, t0 + (t1 - t0) * i / (n - 1)); h = at(P, self.NAMES["pelvis"]); hips.append(round(h[1] / L, 4)); sway += [h[0] / L, h[2] / L]
+            keys.append({k: qmul(qmul(G[self.ix[self.PRE + j]], conj(T[self.ix[self.PRE + j]])), fix[k]) for k, j in self.NAMES.items()})
         return finish({"frames": n, "seconds": round(t1 - t0, 4), "stride": 0, "hips": hips, "sway": sway, "rot": {k: [round(x, 4) for q in keys for x in q[k]] for k in JOINTS}}, hit)
+
+
+class Glb2(Glb):
+    NAMES = {**{k: k for k in JOINTS}, "head": "Head"}
+    NEXT = {"upperarm": "lowerarm", "lowerarm": "hand", "hand": "middle_01", "thigh": "calf", "calf": "foot", "foot": "ball"}
+    PRE, EXTRA, HIPJ = "", ["middle_01_l", "middle_01_r"], ("thigh_l", "calf_l", "foot_l")
 
 
 def between(a, b):
@@ -279,6 +315,16 @@ if __name__ == "__main__":
     g = Glb(UAL)
     for name, src, t0, t1, hit in [("fall", "Death01", 0, None, None), ("hit_a", "Hit_Chest", 0, None, None), ("hit_b", "Hit_Head", 0, None, None), ("swing", "Sword_Attack", .1, 1.35, .36), ("air", "Jump_Loop", 0, .5, None), ("land", "Jump_Land", .08, .95, None)]:
         clips[name] = g.clip(src, dirs, t0, t1, 30, hit)
-    for name in ("jog", "run", "fall", "getup", "air", "land"): clips[name]["free"] = True
+    # True backward and sideways steps, a quiet stance, all by one actor.
+    for name, take, f0, f1, flip in [("stroll", "FW", 575, 657, False), ("trot", "FR", 495, 543, False), ("back", "BW", 6122, 6192, False), ("left", "SW", 831, 909, False), ("right", "SW", 831, 909, True), ("left_run", "SR", 552, 595, False), ("right_run", "SR", 552, 595, True)]:
+        c = clips[name] = Style(f"{STYLE}/Neutral_{take}.bvh").cycle(f0, f1, 32, dirs, flip); print(f"{name:9} stride {c['stride']:.2f} legs = {c['stride'] / c['seconds'] * .86:.2f} m/s, way {c['way']}")
+    b = Style(f"{STYLE}/Neutral_ID.bvh"); yaw = rot(b.pose(1100)[0][0], (0, 0, 1)); clips["idle_c"] = b.fit(convert(b, 660, 1550, 101, False, math.atan2(yaw[0], yaw[2]), False), dirs)
+    # Sitting, talking and everyday gestures.
+    for name, src in [("sit_down", "Sitting_Enter"), ("sit", "Sitting_Idle_Loop"), ("sit_talk", "Sitting_Talking_Loop"), ("stand_up", "Sitting_Exit"), ("talk_c", "Idle_Talking_Loop"), ("reach", "Interact"), ("pick_up", "PickUp_Table"), ("crouch", "Crouch_Idle_Loop")]:
+        clips[name] = g.clip(src, dirs, 0, None, 20)
+    g2 = Glb2(UAL2)
+    for name, src in [("phone", "Idle_TalkingPhone_Loop"), ("arms", "Idle_FoldArms_Loop"), ("nod", "Yes"), ("shake", "Idle_No_Loop"), ("eat", "Consume")]:
+        clips[name] = g2.clip(src, dirs, 0, None, 20)
+    for name in ("jog", "run", "trot", "left_run", "right_run", "fall", "getup", "air", "land"): clips[name]["free"] = True
     print(", ".join(f"{k} {v['seconds']:.2f}s" for k, v in clips.items()))
     json.dump({"dirs": dirs, "clips": clips}, open(OUT, "w"), separators=(",", ":"))

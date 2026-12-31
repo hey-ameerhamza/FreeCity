@@ -37,6 +37,7 @@ func _process(dt: float) -> void:
 		var every := 1 if d < 26 else (2 if d < 55 else 5)
 		a._acc += dt
 		if (_frame + i) % every: continue
+		a.human.ik = d < 24.0
 		a.tick(a._acc)
 		if d < 90.0 and (a.human.act != "" or cam.is_position_in_frustum(a.position + Vector3.UP)): a.human.animate(a._acc)
 		a._acc = 0.0
@@ -119,11 +120,31 @@ func someone_near(me: Pedestrian, r: float) -> Pedestrian:
 	for a in all: if a != me and a.act == Pedestrian.Do.WALK and not a.talking and a.position.distance_to(me.position) < r: return a
 	return null
 
-func sidestep(me: Pedestrian) -> float:
-	var p: Node3D = Game.player
-	if p and p.global_position.distance_to(me.position) < 1.6: return .9
-	for a in all: if a != me and a.block == me.block and a.way != me.way and a.position.distance_to(me.position) < 2.0: return .5
-	return 0.0
+## How others nearby bend someone's path: keep apart, and pass oncoming people on the right.
+func push(me: Pedestrian) -> Vector2:
+	var out := Vector2.ZERO
+	var at := Vector2(me.position.x, me.position.z)
+	var fwd := me.vel.normalized()
+	for a in all:
+		if a != me and a != me.partner and not a.is_down(): out += _apart(at, fwd, Vector2(a.position.x, a.position.z), a.vel)
+	var p := Game.player as Player
+	if p and p.vehicle == null: out += _apart(at, fwd, Vector2(p.global_position.x, p.global_position.z), Vector2(p.velocity.x, p.velocity.z))
+	return out
+
+static func _apart(at: Vector2, fwd: Vector2, o: Vector2, ov: Vector2) -> Vector2:
+	var d := at - o
+	var n := d.length()
+	if n > 3.0: return Vector2.ZERO
+	var out := d / maxf(n, .05) * maxf(0.0, .95 - n) * 2.6
+	if fwd != Vector2.ZERO and -d.dot(fwd) > .3 and ov.dot(fwd) < .4:   # ahead, and not walking our way
+		var right := Vector2(-fwd.y, fwd.x)
+		var lat := d.dot(right)
+		if absf(lat) < .75: out += right * (1.0 if lat > -.2 else -1.0) * (1.0 - n / 3.0) * 1.1
+	return out
+
+func on_pavement(p: Vector3, a: int, b: int) -> bool:
+	var q := Vector2(p.x, p.z)
+	return Geometry2D.is_point_in_polygon(q, city.layout.blocks[a].poly) or a != b and Geometry2D.is_point_in_polygon(q, city.layout.blocks[b].poly)
 
 func blocked(p: Vector3) -> bool:
 	for l in city._lots_of(_block_at(p)):

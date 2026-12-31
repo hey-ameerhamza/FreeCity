@@ -1,7 +1,7 @@
 class_name Pedestrian
 extends Node3D
-## One citizen. Walks the pavements towards somewhere that suits the hour,
-## stops to chat, sits, shelters from rain, and gets out of the way of cars.
+## One citizen. Walks the pavements, making room for others, stops to chat, to
+## phone or just to wait, and gets out of the way of cars.
 ## Attacked, most run; a few hit back.
 
 enum Do { WALK, CROSS, CHAT, IDLE, FLEE, DOWN, SIT, STAGGER, FIGHT, RISE, DEAD }
@@ -14,6 +14,8 @@ var way := 1
 var act := Do.WALK
 var timer := 0.0
 var pace := 1.4
+var vel := Vector2.ZERO       ## metres per second over the ground
+var speak := 0.0              ## seconds of talking left
 var full_name := ""
 var job := ""
 var partner: Pedestrian = null
@@ -21,9 +23,9 @@ var talking := false
 var _from := Vector2.ZERO
 var _to := Vector2.ZERO
 var _off := 0.0
-var _side := 0.0
 var _acc := 0.0
 var _use: Interactable
+var _was_block := 0
 var health := 100.0
 var brave := randf() < .35
 var _slide := Vector3.ZERO
@@ -36,11 +38,13 @@ const JOBS := ["nurse", "bus driver", "teacher", "line cook", "architect", "stud
 func setup(c: Pedestrians, b: int, e: int, at: float) -> void:
 	crowd = c
 	block = b
+	_was_block = b
 	edge = e
 	t = at
 	way = 1 if randf() < .5 else -1
 	pace = randf_range(1.15, 1.65)
-	_off = randf_range(.5, 1.5)
+	_off = randf_range(.9, 2.1)   # clear of the trees, lamps and benches by the kerb
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF   # we move every frame, not every tick
 	var who: String = Human.CAST.pick_random()
 	human = Human.new(who)
 	add_child(human)
@@ -54,12 +58,12 @@ func setup(c: Pedestrians, b: int, e: int, at: float) -> void:
 	rotation.y = randf() * TAU
 	_use = Interactable.make(self, Vector3(0, 1, 0), "Talk to " + full_name.get_slice(" ", 0), func() -> void: Dialogue.citizen(self), 2.0)
 
-func _spot() -> Vector3:
+func _spot(at := t) -> Vector3:
 	var ring: PackedVector2Array = crowd.ring(block)
 	var a := ring[edge]
 	var b := ring[(edge + 1) % ring.size()]
 	var d := (b - a).normalized()
-	var p := a.lerp(b, clampf(t, 0, 1)) + Vector2(-d.y, d.x) * (_off + _side)
+	var p := a.lerp(b, clampf(at, 0, 1)) + Vector2(-d.y, d.x) * _off
 	return Vector3(p.x, CityLayout.CURB, p.y)
 
 func is_down() -> bool: return act in [Do.DOWN, Do.RISE, Do.DEAD]
@@ -142,6 +146,8 @@ func alarm(from: Vector3, strength: float) -> void:
 	if is_down() or act == Do.STAGGER: return
 	human.guard = false
 	_end_chat()
+	human.gesture = ""
+	human.watch = Vector3.INF
 	act = Do.FLEE
 	timer = 2.5 + strength
 	var away := position - from
@@ -154,69 +160,104 @@ func _end_chat() -> void:
 		if partner.act == Do.CHAT: partner.act = Do.WALK
 	partner = null
 
+## Walk towards a point. Speed builds up and falls off, sharp turns are taken slowly,
+## and the legs are driven by the ground actually covered.
+func _walk_to(goal: Vector3, speed: float, dt: float, arrive := true, keen := 3.2) -> float:
+	var to := Vector2(goal.x - position.x, goal.z - position.z)
+	var d := to.length()
+	var s := minf(speed, sqrt(2.4 * maxf(d - .04, 0.0))) if arrive else speed
+	var want := to / maxf(d, .001) * s
+	if s > .1:
+		want = (want + crowd.push(self)).limit_length(maxf(speed, .6))
+		var off := absf(wrapf(atan2(-want.x, -want.y) - rotation.y, -PI, PI))
+		want *= lerpf(1.0, .35, smoothstep(.7, 2.2, off))
+	vel = vel.move_toward(want, dt * (keen if want.length() > vel.length() else 4.5))
+	position += Vector3(vel.x, 0, vel.y) * dt
+	return d
+
+func _halt(dt: float) -> void:
+	vel = vel.move_toward(Vector2.ZERO, dt * 3.5)
+	position += Vector3(vel.x, 0, vel.y) * dt
+
+func _turn(face: float, dt: float, quick := 4.5) -> void:
+	var d := wrapf(face - rotation.y, -PI, PI)
+	rotation.y += clampf(d * (1.0 - exp(-dt * 7.0)), -quick * dt, quick * dt)
+
+func _eyes() -> Vector3: return global_position + Vector3.UP * (human._hip + human._torso - .13)
+
 func tick(dt: float) -> void:
-	_use.enabled = act in [Do.WALK, Do.CHAT, Do.IDLE, Do.SIT] and not talking
-	var speed := 0.0
+	_use.enabled = act in [Do.WALK, Do.CHAT, Do.IDLE] and not talking
+	var speed := -1.0            # set by the states that do not walk
 	var face := rotation.y
-	if talking:
-		human.mode = Human.Mode.TALK
-		human.speed = 0
-		var d: Vector3 = Game.player.global_position - position
-		rotation.y = lerp_angle(rotation.y, atan2(-d.x, -d.z), dt * 6)
+	speak -= dt
+	var pl := Game.player as Player
+	if talking and pl:
+		var d: Vector3 = pl.global_position - position
+		_halt(dt)
+		human.mode = Human.Mode.MOVE
+		human.gesture = "talk_c" if speak > 0.0 else ""
+		human.watch = pl.eyes()
+		human.speed = vel.length()
+		_turn(atan2(-d.x, -d.z), dt)
 		return
 	timer -= dt
 	position += _slide * dt
 	_slide = _slide.move_toward(Vector3.ZERO, dt * 5.0)
+	if act not in [Do.CHAT, Do.IDLE]: human.gesture = ""
+	human.watch = Vector3.INF
+	if pl and pl.vehicle == null and act in [Do.WALK, Do.IDLE] and pl.global_position.distance_to(position) < 3.4 and int(get_instance_id()) % 3 > 0: human.watch = pl.eyes()
 	match act:
 		Do.WALK:
 			human.mode = Human.Mode.MOVE
-			speed = pace * (1.9 if World.wetness > .6 and World.scene and World.scene.sky.rain > .3 else 1.0)
 			var ring: PackedVector2Array = crowd.ring(block)
-			var L := ring[edge].distance_to(ring[(edge + 1) % ring.size()])
-			t += way * speed * dt / L
-			_side = lerpf(_side, crowd.sidestep(self), dt * 3.0)
-			if t > 1.0 or t < 0.0: _corner(ring)
-			var np := _spot()
-			face = atan2(position.x - np.x, position.z - np.z) if np.distance_to(position) > .003 else face
-			position = position.move_toward(np, speed * 1.8 * dt)
-			if timer <= 0.0:
-				timer = randf_range(9, 30)
-				_decide()
+			var a := ring[edge]
+			var b := ring[(edge + 1) % ring.size()]
+			var L := a.distance_to(b)
+			t = (Vector2(position.x, position.z) - a).dot(b - a) / (L * L)
+			var left := (1.0 - t if way > 0 else t) * L
+			if left < _off + .3: _corner(ring)
+			if act == Do.WALK:
+				var hurry := 1.7 if World.wetness > .6 and World.scene and World.scene.sky.rain > .3 else 1.0
+				_walk_to(_spot(t + way * 1.8 / L) if left >= _off + .3 else _spot(t), pace * hurry, dt, false)
+				if timer <= 0.0:
+					timer = randf_range(9, 30)
+					_decide()
 		Do.CROSS:
-			speed = 1.9
 			human.mode = Human.Mode.MOVE
-			var goal := Vector3(_to.x, 0, _to.y)
-			var d := goal - Vector3(position.x, 0, position.z)
-			face = atan2(-d.x, -d.z)
-			position += d.limit_length(speed * dt)
-			var on_road := Vector2(position.x, position.z).distance_to(_from) > 1.8 and d.length() > 1.8
-			position.y = lerpf(position.y, 0.02 if on_road else CityLayout.CURB, dt * 9)
-			if d.length() < .15:
-				position.y = CityLayout.CURB
+			var d := _walk_to(Vector3(_to.x, 0, _to.y), maxf(pace, 1.6), dt, false)
+			if d < .5:
 				act = Do.WALK
 				timer = randf_range(6, 20)
 		Do.CHAT:
-			human.mode = Human.Mode.TALK if int(World.hour * 400.0 + (0 if partner == null else get_instance_id() % 2 * 3)) % 6 < 3 else Human.Mode.WAIT
-			if partner and is_instance_valid(partner):
-				var d := partner.position - position
-				face = atan2(-d.x, -d.z)
-			if timer <= 0.0 or partner == null:
+			human.mode = Human.Mode.MOVE
+			if timer <= 0.0 or partner == null or not is_instance_valid(partner):
 				_end_chat()
+				human.gesture = ""
 				act = Do.WALK
 				timer = randf_range(10, 25)
+			else:
+				var d := partner.position - position
+				if _walk_to(Vector3(_to.x, 0, _to.y), pace * .9, dt) < .35 and d.length() < 2.2:
+					face = atan2(-d.x, -d.z)
+					human.watch = partner._eyes()
+					# Take turns: one talks while the other listens.
+					var turn := int((timer + 100.0) / 4.3) % 2 == 0
+					human.gesture = "talk_c" if turn == (get_instance_id() > partner.get_instance_id()) else ""
 		Do.IDLE:
-			human.mode = Human.Mode.WAIT
+			human.mode = Human.Mode.MOVE
+			_halt(dt)
 			if timer <= 0.0:
+				human.gesture = ""
 				act = Do.WALK
 				timer = randf_range(8, 25)
 		Do.FLEE:
-			if human.mode != Human.Mode.COWER:
-				speed = 5.0
-				var np := position + Vector3(_from.x, 0, _from.y) * speed * dt
-				if Geometry2D.is_point_in_polygon(Vector2(np.x, np.z), crowd.ring(block)) and not crowd.blocked(np): position = np
-				else: _from = _from.rotated(randf_range(.6, 1.4))
-				face = atan2(-_from.x, -_from.y)
+			if human.mode == Human.Mode.COWER: _halt(dt)
+			else:
+				var np := position + Vector3(_from.x, 0, _from.y) * .5
+				if not Geometry2D.is_point_in_polygon(Vector2(np.x, np.z), crowd.ring(block)) or crowd.blocked(np): _from = _from.rotated(randf_range(.6, 1.4))
+				_walk_to(position + Vector3(_from.x, 0, _from.y) * 4.0, 4.8, dt, false, 7.0)
 			if timer <= 0.0:
+				human.mode = Human.Mode.MOVE
 				act = Do.WALK
 				_rejoin()
 				timer = 8.0
@@ -245,8 +286,19 @@ func tick(dt: float) -> void:
 				act = Do.FIGHT if brave and health > 25.0 else Do.FLEE
 				timer = 5.0
 		Do.DEAD: face = _face if timer > 39.6 else rotation.y
+	if act in [Do.WALK, Do.CROSS, Do.CHAT, Do.IDLE, Do.FLEE]:
+		speed = vel.length()
+		if speed > .2: face = atan2(-vel.x, -vel.y)
+		_turn(face, dt, 4.5 if act != Do.FLEE else 7.0)
+		human.move_angle = wrapf(atan2(-vel.x, -vel.y) - rotation.y, -PI, PI) if speed > .2 else 0.0
+		var up := CityLayout.CURB if crowd.on_pavement(position, block, _was_block) else .02
+		position.y = move_toward(position.y, up, dt * .8)
+	else:
+		vel = Vector2.ZERO
+		speed = maxf(speed, 0.0)
+		human.move_angle = 0.0
+		rotation.y = lerp_angle(rotation.y, face, 1.0 - exp(-dt * 7.0))
 	human.speed = speed
-	rotation.y = lerp_angle(rotation.y, face, 1.0 - exp(-dt * 7.0))
 
 func _rejoin() -> void:
 	var ring: PackedVector2Array = crowd.ring(block)
@@ -279,6 +331,7 @@ func _corner(ring: PackedVector2Array) -> void:
 		var o := crowd.across(block, ring[c])
 		if not o.is_empty() and crowd.may_cross(ring[c]):
 			_from = ring[c]
+			_was_block = block
 			block = o.block
 			edge = o.edge
 			t = o.t
@@ -297,11 +350,17 @@ func _decide() -> void:
 			o.partner = self
 			act = Do.CHAT
 			o.act = Do.CHAT
-			timer = randf_range(8, 20)
+			timer = randf_range(12, 28)
 			o.timer = timer
-			o.position = o.position.move_toward(position, maxf(0, position.distance_to(o.position) - 1.1))
+			# Both walk up to a spot between them and stop a comfortable distance apart.
+			var me := Vector2(position.x, position.z)
+			var it := Vector2(o.position.x, o.position.z)
+			var gap := (it - me).normalized() * .56
+			_to = (me + it) * .5 - gap
+			o._to = (me + it) * .5 + gap
 			return
 	if randf() < .25:
 		act = Do.IDLE
-		timer = randf_range(3, 9)
+		timer = randf_range(6, 16)
+		human.gesture = ["", "phone", "phone", "arms"].pick_random()
 	elif randf() < .2: way = -way
