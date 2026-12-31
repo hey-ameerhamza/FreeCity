@@ -1,5 +1,7 @@
 FreeCity is an open-world city game for Windows. Walk, drive, shop and take on missions.
 
+Thank you for playing and supporting FreeCity. Have fun, play fair, and please support the project by sharing it, reporting bugs, or contributing if you can.
+
 ## Install
 
 1. Download **FreeCity.exe** below.
@@ -16,7 +18,14 @@ You don't need the "Source code" files. They are for developers.
 - About 400 MB of free space
 - On a laptop without a separate graphics card, set graphics to Low or Medium in Settings
 
-## In this version
+## What's new in 0.2.3
+
+**Character animation**
+
+- Smoother movement blending across walking, jogging, running, and turning
+- Better foot planting and transitions to reduce sliding and abrupt pose changes
+- Improved NPC movement and conversation gestures
+- Compatibility fallbacks for animation clips not present in older asset libraries
 
 **Fighting**
 
@@ -46,7 +55,7 @@ You don't need the "Source code" files. They are for developers.
 - Fixed a crash that could close the game now and then while the city was loading
 - Getting into a car now looks like walking to the door, not sliding to it
 
-Your saved game from 0.2.0 carries on.
+Your saved game carries over from previous versions.
 
 ## Known limits
 

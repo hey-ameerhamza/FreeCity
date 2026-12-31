@@ -1,10 +1,10 @@
 ; Windows installer. The result, build\installer\FreeCity.exe, is what players download.
-; Build: ISCC.exe /DVersion=0.2.1 installer\FreeCity.iss
+; Build: ISCC.exe /DVersion=0.2.3 installer\FreeCity.iss
 #ifndef Src
   #define Src "..\build\windows"
 #endif
 #ifndef Version
-  #define Version "0.2.1"
+  #define Version "0.2.3"
 #endif
 [Setup]
 AppId={{6E1B7C52-6A0B-4E57-9B7E-3F0C4D7A21F6}
