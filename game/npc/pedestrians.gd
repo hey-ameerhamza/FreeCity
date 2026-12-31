@@ -38,7 +38,7 @@ func _process(dt: float) -> void:
 		a._acc += dt
 		if (_frame + i) % every: continue
 		a.tick(a._acc)
-		if d < 90.0 and cam.is_position_in_frustum(a.position + Vector3.UP): a.human.animate(a._acc)
+		if d < 90.0 and (a.human.act != "" or cam.is_position_in_frustum(a.position + Vector3.UP)): a.human.animate(a._acc)
 		a._acc = 0.0
 	_danger()
 
@@ -52,6 +52,11 @@ func _population() -> void:
 			all[i]._end_chat()
 			all[i].queue_free()
 			all.remove_at(i)
+		elif all[i].act == Pedestrian.Do.DEAD and all[i].timer < 0.0:
+			var c := get_viewport().get_camera_3d()
+			if all[i].timer < -40.0 or c == null or not c.is_position_in_frustum(all[i].position):
+				all[i].queue_free()
+				all.remove_at(i)
 	var tries := 0
 	while all.size() < want and tries < 4:
 		tries += 1
@@ -81,7 +86,7 @@ func _danger() -> void:
 			var side := absf(to.cross(dir).y)
 			var ahead := to.dot(dir)
 			if d < 2.6 and side < 1.25 and absf(ahead) < 2.9: a.knock(v.linear_velocity)
-			elif ahead > 0.0 and ahead < s * 1.1 and side < 2.6 and a.act != Pedestrian.Do.FLEE and _off_road(v): a.alarm(v.global_position, s * .1)
+			elif ahead > 0.0 and ahead < s * 1.1 and side < 2.6 and a.act not in [Pedestrian.Do.FLEE, Pedestrian.Do.FIGHT] and _off_road(v): a.alarm(v.global_position, s * .1)
 
 func _off_road(v: Vehicle) -> bool:
 	var s := city.layout.snap_to_road(Vector2(v.global_position.x, v.global_position.z))
@@ -89,6 +94,26 @@ func _off_road(v: Vehicle) -> bool:
 
 func panic(at: Vector3, r: float) -> void:
 	for a in all: if a.position.distance_to(at) < r: a.alarm(at, 2.0)
+
+## First person along a line of fire, nearer than `far`: {who, d, head}
+func ray(from: Vector3, dir: Vector3, far: float) -> Dictionary:
+	var out := {"who": null, "d": far, "head": false}
+	var flat := Vector2(dir.x, dir.z)
+	var ff := maxf(flat.length_squared(), .0001)
+	for a in all:
+		if a.is_down(): continue
+		var o := a.global_position - from
+		var t := Vector2(o.x, o.z).dot(flat) / ff
+		if t < 0.0 or t > float(out.d) + .3: continue
+		var p := dir * t - o                       # where the line passes them, from their feet
+		var side := Vector2(p.x, p.z).length()
+		var top: float = a.human._hip + a.human._torso
+		var head := p.y > top - .27 and p.y < top and side < .13
+		if not head and (p.y < .05 or p.y > top - .22 or side > (.25 if p.y > .85 else .20)): continue
+		out.who = a
+		out.d = maxf(0.0, t - .12)
+		out.head = head
+	return out
 
 func someone_near(me: Pedestrian, r: float) -> Pedestrian:
 	for a in all: if a != me and a.act == Pedestrian.Do.WALK and not a.talking and a.position.distance_to(me.position) < r: return a

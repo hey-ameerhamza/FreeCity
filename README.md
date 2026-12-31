@@ -16,9 +16,16 @@ Windows may warn you that the installer isn't signed. Choose **More info**, then
 | Shift, Space | Run, jump (handbrake in a car) |
 | F | Get in or out of a car |
 | E | Talk, open, use |
+| Left mouse button | Punch, swing or shoot |
+| Right mouse button | Aim, or kick when unarmed |
+| Q | Kick |
+| 1, 2, 3, 4 or mouse wheel | Fists, bat, pistol, rifle |
+| R | Reload (turn a car upright when driving) |
 | C | First or third person |
 | M, I, Tab | Map, inventory, phone |
 | Esc | Pause |
+
+Weather, time of day and walking pace are under **Esc**, then **Settings**.
 
 There is no public server yet, so online play only works if you [run one yourself](docs/DEPLOY.md).
 

@@ -79,7 +79,7 @@ func _refuse(id: int, why: String) -> void:
 func valid(s: Array) -> bool:
 	if s.size() < 6 or not s[0] is int or not s[1] is Vector3 or not (s[1] as Vector3).is_finite(): return false
 	if s[0] == 1: return s.size() == 10 and s[2] is Quaternion and (s[2] as Quaternion).is_finite() and (s[2] as Quaternion).is_normalized() and s[3] is Vector3 and (s[3] as Vector3).is_finite() and s[4] is String and Businesses.VEHICLES.has(s[4]) and s[5] is Color and s[6] is float and is_finite(s[6]) and s[7] is bool and s[8] is bool and s[9] is float and is_finite(s[9])
-	return s[0] == 0 and s.size() == 6 and s[2] is float and is_finite(s[2]) and s[3] is float and is_finite(s[3]) and s[4] is int and s[4] >= 0 and s[4] < Human.Mode.size() and s[5] is float and is_finite(s[5])
+	return s[0] == 0 and s.size() == 11 and s[6] is float and is_finite(s[6]) and s[7] is int and s[7] >= 0 and s[7] < Weapon.ORDER.size() and s[8] is bool and s[9] is int and s[9] >= 0 and s[9] < Combat.ACTS.size() and s[10] is int and s[2] is float and is_finite(s[2]) and s[3] is float and is_finite(s[3]) and s[4] is int and s[4] >= 0 and s[4] < Human.Mode.size() and s[5] is float and is_finite(s[5])
 
 func on_state(id: int, s: Array) -> void:
 	if not players.has(id) or not valid(s): return

@@ -7,6 +7,7 @@ var human: Human
 var car: Vehicle
 var buf: Array = []
 var _tag: Label3D
+var _seq := -1
 
 func _ready() -> void:
 	_tag = Label3D.new()
@@ -76,7 +77,31 @@ func _process(dt: float) -> void:
 		human.speed = s[3]
 		human.mode = s[4]
 		human.look_pitch = s[5]
+		human.move_angle = s[6]
+		human.hold(Weapon.ORDER[s[7]])
+		human.guard = s[8] and s[7] == 0
+		human.aiming = s[8] and s[7] > 0
+		if _seq != s[10]:
+			if _seq >= 0: _perform(Combat.ACTS[s[9]])
+			_seq = s[10]
+		elif human.act == "fall" and s[9] != Combat.ACTS.find("fall"): human.stop()
 	human.animate(dt)
+
+func _perform(what: String) -> void:
+	match what:
+		"": return
+		"shot":
+			if human.weapon == null or not human.weapon.spec.has("rate"): return
+			var big: bool = human.weapon.spec.two_handed
+			var from := human.muzzle()
+			FX.shot(from, from + human.weapon.global_basis.x * 60.0, big)
+			Sfx.at("boom" if big else "shot", from, 14 if big else 10)
+			human.fired()
+		"reload": human.reload(human.weapon.spec.reload if human.weapon and human.weapon.spec.has("rate") else 1.0)
+		"fall":
+			human.play("fall", 1.25, true, true)
+			get_tree().create_timer(3.4).timeout.connect(func() -> void: if human.act == "fall": human.stop(.01))
+		_: human.play(what, 1.25, what.begins_with("kick"))
 
 func _exit_tree() -> void:
 	if car and is_instance_valid(car): car.queue_free()

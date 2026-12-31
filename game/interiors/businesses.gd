@@ -23,12 +23,14 @@ const ITEMS := {
 	"steak": {"name": "Rib-eye and chips", "price": 27, "stamina": 80, "health": 70},
 	"soup": {"name": "Soup of the day", "price": 9, "stamina": 30, "health": 30},
 	"repair_kit": {"name": "Roadside repair kit", "price": 120, "repair": 60},
+	"ammo_pistol": {"name": "Pistol rounds, box of 30", "price": 40, "pack": 30, "tool": true},
+	"ammo_rifle": {"name": "Rifle rounds, box of 10", "price": 55, "pack": 10, "tool": true},
 }
 const STOCK := {
 	"supermarket": ["water", "apple", "sandwich", "medkit", "torch"],
 	"cafe": ["espresso", "croissant", "water", "sandwich"],
 	"restaurant": ["soup", "pasta", "steak", "water"],
-	"garage": ["repair_kit", "torch"],
+	"garage": ["repair_kit", "ammo_pistol", "ammo_rifle", "torch"],
 }
 const VEHICLES := {
 	"hatch": {"name": "Calder Finch", "price": 9500, "blurb": "Light, short and easy to park."},

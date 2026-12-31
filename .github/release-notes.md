@@ -18,14 +18,40 @@ You don't need the "Source code" files. They are for developers.
 
 ## In this version
 
-- Get into any parked car, or stop a car in traffic and take it
-- New walking, running and driving animation, based on motion capture
-- A working dashboard, with speed, revs and a live map, in first person
-- Better light, trees, roads and shadows
+**Fighting**
+
+- Left mouse button punches, swings or shoots. Right mouse button aims, or kicks when you're unarmed.
+- Press 1 to 4, or turn the mouse wheel, for fists, baseball bat, pistol and rifle. R reloads.
+- You start with ammunition. Garages sell more.
+- People flinch, fall, get up, run away, and sometimes hit back.
+
+**Movement**
+
+- Punches, kicks and getting up are motion capture from real people
+- You now walk by default and hold Shift to run. To jog instead, open Settings, then Gameplay, then Pace on foot.
+- Smoother starts, turns, jumps and landings, with hands that grip what they hold
+
+**Weather and time**
+
+- Settings has a new World page. Choose the weather, the time of day and how long a day lasts, or leave it automatic.
+- New snow that settles on streets, roofs and trees, and thunder in storms
+
+**Looks**
+
+- Sharper roads, pavements and walls up close on Medium and High
+- Better cloth, skin and hair
+
+**Fixes**
+
+- Fixed a crash that could close the game now and then while the city was loading
+- Getting into a car now looks like walking to the door, not sliding to it
+
+Your saved game from 0.2.0 carries on.
 
 ## Known limits
 
 - **Online play isn't available in this download yet.** There is no public server. The single-player city and missions work without one.
+- There are no police yet, so nobody comes after you for fighting.
 - Cars and clothes are still fairly simple up close.
 
 To remove the game, open Windows Settings, then Apps, and uninstall FreeCity.

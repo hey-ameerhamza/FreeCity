@@ -1,14 +1,16 @@
-"""Turns CMU motion-capture BVH files into compact pose clips for the game.
+"""Turns CMU motion-capture BVH files, and a few Quaternius Universal Animation
+Library clips, into compact pose clips for the game.
 
-python build_motion.py <folder with .bvh files> <out.json>
+python build_motion.py <folder with .bvh files> <AnimationLibrary_Godot_Standard.glb> <out.json>
 
 Each clip stores, per frame, the model-space rotation of every tracked joint
 relative to the capture's T-pose, plus the hip height. Gaits are cut to one
 exact cycle starting at left heel strike, turned to face +Z, and loop-closed.
+Strikes are turned so the blow lands along +Z and record the moment it lands.
 """
-import json, math, sys
+import json, math, struct, sys
 
-SRC, OUT = sys.argv[1], sys.argv[2]
+SRC, UAL, OUT = sys.argv[1:4]
 JOINTS = {"pelvis": "Hips", "spine_01": "LowerBack", "spine_02": "Spine", "spine_03": "Spine1", "neck_01": "Neck1", "head": "Head",
           "clavicle_l": "LeftShoulder", "upperarm_l": "LeftArm", "lowerarm_l": "LeftForeArm", "hand_l": "LeftHand",
           "clavicle_r": "RightShoulder", "upperarm_r": "RightArm", "lowerarm_r": "RightForeArm", "hand_r": "RightHand",
@@ -180,10 +182,83 @@ def mismatch_m(b, f0, f1):
     return sum(1 - abs(sum(x * y for x, y in zip(A[k], B[k]))) for k in JOINTS)
 
 
+def action(b, f0, f1, hz=40, aim=None, hit=None, end="LeftHand"):
+    """A one-shot move. `aim` is the frame whose `end` joint shows where forward is."""
+    if aim is None: aim = hit
+    P = b.pose(aim)[1]; h, e = P[b.ix["Hips"]], P[b.ix[end]]
+    return finish(convert(b, f0, f1, round((f1 - f0) * b.dt * hz) + 1, False, math.atan2(e[0] - h[0], e[2] - h[2]), False), hit and (hit - f0) * b.dt)
+
+
+def finish(c, hit=None):
+    """Measure the hips' travel from where the move starts."""
+    x, z = c["sway"][0], c["sway"][1]; c["sway"] = [round(v - (z if i % 2 else x), 4) for i, v in enumerate(c["sway"])]
+    if hit: c["hit"] = round(hit, 3)
+    return c
+
+
+class Glb:
+    """Just enough glTF to sample the Universal Animation Library's skeleton."""
+    NAMES = dict(zip(JOINTS, ["hips", "spine.001", "spine.002", "spine.003", "neck", "head", "shoulder.L", "upper_arm.L", "forearm.L", "hand.L",
+                              "shoulder.R", "upper_arm.R", "forearm.R", "hand.R", "thigh.L", "shin.L", "foot.L", "toe.L", "thigh.R", "shin.R", "foot.R", "toe.R"]))
+    NEXT = {"upperarm": "forearm", "lowerarm": "hand", "hand": "f_middle.01", "thigh": "shin", "calf": "foot", "foot": "toe"}
+
+    def __init__(self, path):
+        d = open(path, "rb").read(); n = struct.unpack("<I", d[12:16])[0]; self.g = json.loads(d[20:20 + n]); self.bin = d[28 + n:]
+        self.nodes = self.g["nodes"]; self.up = {c: i for i, x in enumerate(self.nodes) for c in x.get("children", [])}
+        self.ix = {x.get("name", ""): i for i, x in enumerate(self.nodes)}; self.anims = {a["name"]: a for a in self.g["animations"]}
+
+    def floats(self, i):
+        a = self.g["accessors"][i]; v = self.g["bufferViews"][a["bufferView"]]; k = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]; o = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        f = struct.unpack_from("<%df" % (k * a["count"]), self.bin, o); return [f[j:j + k] for j in range(0, len(f), k)]
+
+    def tracks(self, name):
+        a = self.anims[name]; return {(c["target"]["node"], c["target"]["path"]): (self.floats(a["samplers"][c["sampler"]]["input"]), self.floats(a["samplers"][c["sampler"]]["output"])) for c in a["channels"]}
+
+    def pose(self, tr, t):
+        """global rotations and positions, by node"""
+        G, P = {}, {}
+        def at(i, path, default):
+            if (i, path) not in tr: return tuple(self.nodes[i].get(path, default))
+            ts, vs = tr[i, path]; k = 0
+            while k < len(ts) - 2 and ts[k + 1][0] <= t: k += 1
+            if len(ts) == 1: return vs[0]
+            u = max(0, min(1, (t - ts[k][0]) / (ts[k + 1][0] - ts[k][0]))); return slerp(vs[k], vs[k + 1], u) if path == "rotation" else tuple(x + (y - x) * u for x, y in zip(vs[k], vs[k + 1]))
+        def go(i):
+            if i in G: return
+            q, p, s = at(i, "rotation", (0, 0, 0, 1)), at(i, "translation", (0, 0, 0)), self.nodes[i].get("scale", (1, 1, 1))
+            if i in self.up:
+                u = self.up[i]; go(u); us = self.nodes[u].get("scale", (1, 1, 1)) if u not in self.up else (1, 1, 1)
+                G[i] = qmul(G[u], q); P[i] = tuple(a + b for a, b in zip(P[u], rot(G[u], tuple(x * y for x, y in zip(p, us)))))
+            else: G[i], P[i] = q, p
+        for n in list(self.NAMES.values()) + ["f_middle.01.L", "f_middle.01.R"]: go(self.ix["DEF-" + n])
+        return G, P
+
+    def clip(self, name, dirs, t0=0.0, t1=None, hz=30, hit=None):
+        """Same layout as convert(): rotations relative to the capture's T-pose."""
+        T, TP = self.pose(self.tracks("A_TPose"), 0); tr = self.tracks(name); t1 = t1 or max(k[0][-1][0] for k in tr.values()); n = max(2, round((t1 - t0) * hz) + 1); fix = {}
+        at = lambda P, j: P[self.ix["DEF-" + j]]
+        for k, j in self.NAMES.items():
+            base = k.split("_")[0]
+            if base in self.NEXT:
+                a, b = at(TP, j), at(TP, self.NEXT[base] + "." + j[-1]); d = tuple(y - x for x, y in zip(a, b)); fix[k] = between(dirs[k], d)
+            else: fix[k] = (0, 0, 0, 1)
+        L = math.dist(at(TP, "thigh.L"), at(TP, "shin.L")) + math.dist(at(TP, "shin.L"), at(TP, "foot.L")); keys, hips, sway = [], [], []
+        for i in range(n):
+            G, P = self.pose(tr, t0 + (t1 - t0) * i / (n - 1)); h = at(P, "hips"); hips.append(round(h[1] / L, 4)); sway += [h[0] / L, h[2] / L]
+            keys.append({k: qmul(qmul(G[self.ix["DEF-" + j]], conj(T[self.ix["DEF-" + j]])), fix[k]) for k, j in self.NAMES.items()})
+        return finish({"frames": n, "seconds": round(t1 - t0, 4), "stride": 0, "hips": hips, "sway": sway, "rot": {k: [round(x, 4) for q in keys for x in q[k]] for k in JOINTS}}, hit)
+
+
+def between(a, b):
+    """shortest rotation taking direction a to direction b"""
+    n = math.sqrt(sum(x * x for x in a)); m = math.sqrt(sum(x * x for x in b)); a = [x / n for x in a]; b = [x / m for x in b]
+    q = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0], 1 + sum(x * y for x, y in zip(a, b))); n = math.sqrt(sum(x * x for x in q)); return tuple(x / n for x in q)
+
+
 if __name__ == "__main__":
     clips = {}; dirs = None
-    for name, file, n in [("walk", "35_01", 32), ("walk_b", "07_01", 32), ("walk_c", "08_01", 32), ("jog", "35_18", 28), ("run", "16_45", 28)]:
-        b = Bvh(f"{SRC}/{file}.bvh"); dirs = dirs or rest_dirs(b); c = cycles(b); pairs = [(mismatch(b, x, y), x, y) for x, y in zip(c, c[1:])]
+    for name, file, n in [("walk", "35_01", 32), ("walk_b", "07_01", 32), ("walk_c", "08_01", 32), ("brisk", "132_17", 32), ("jog", "35_18", 28), ("run", "16_45", 28)]:
+        b = Bvh(f"{SRC}/{file}.bvh"); dirs = dirs or rest_dirs(b); c = cycles(b); pairs = [(mismatch(b, x, y), x, y) for x, y in zip(c, c[1:]) if 60 < y - x < 170]
         if not pairs:
             st = strikes(b); st = [(mismatch_m(b, x[0], y[0]), x, y) for x, y in zip(st, st[1:]) if x[1] != y[1]]
             if not st: print(name, "nothing usable", strikes(b)); continue
@@ -195,4 +270,15 @@ if __name__ == "__main__":
         b = Bvh(f"{SRC}/{file}.bvh"); e, a = steady(b, length); z = a + length; P = b.pose((a + z) // 2)[1]
         l, r = P[b.ix["LeftUpLeg"]], P[b.ix["RightUpLeg"]]; fwd = math.atan2(-(l[2] - r[2]), l[0] - r[0])
         clips[name] = convert(b, a, z, n, False, fwd, False); print(f"{name:7} from frame {a}, total travel {e:.2f} (leg {leg(b):.1f})")
+    # Fighting, from three different boxers and a martial artist: first and last frame, moment of contact.
+    for name, file, f0, f1, hit, end in [("jab", "143_23", 190, 268, 228, "LeftHand"), ("cross", "143_23", 278, 358, 316, "RightHand"), ("hook", "13_17", 346, 436, 390, "RightHand"),
+                                         ("kick", "143_24", 226, 372, 294, "LeftFoot"), ("kick_b", "135_04", 756, 880, 812, "RightFoot")]:
+        clips[name] = action(Bvh(f"{SRC}/{file}.bvh"), f0, f1, 40, None, hit, end)
+    clips["guard"] = action(Bvh(f"{SRC}/14_01.bvh"), 2700, 2764, 20, 2608, None, "RightHand")
+    clips["getup"] = finish(convert(Bvh(f"{SRC}/139_18.bvh"), 230, 700, 95, False, 0, False))
+    g = Glb(UAL)
+    for name, src, t0, t1, hit in [("fall", "Death01", 0, None, None), ("hit_a", "Hit_Chest", 0, None, None), ("hit_b", "Hit_Head", 0, None, None), ("swing", "Sword_Attack", .1, 1.35, .36), ("air", "Jump_Loop", 0, .5, None), ("land", "Jump_Land", .08, .95, None)]:
+        clips[name] = g.clip(src, dirs, t0, t1, 30, hit)
+    for name in ("jog", "run", "fall", "getup", "air", "land"): clips[name]["free"] = True
+    print(", ".join(f"{k} {v['seconds']:.2f}s" for k, v in clips.items()))
     json.dump({"dirs": dirs, "clips": clips}, open(OUT, "w"), separators=(",", ":"))

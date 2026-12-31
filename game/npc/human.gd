@@ -1,7 +1,10 @@
 class_name Human
 extends Node3D
 ## Rigged character. Standing, walking, running and talking come from motion
-## capture blended by speed; sitting and driving are posed with arm IK. Faces -Z.
+## capture blended by speed. On top of that play one-shot actions (punches, kicks,
+## falls), then arm IK holds steering wheels and weapons. Faces -Z.
+
+signal struck(move: String)    ## the moment a blow in the current action lands
 
 const CAST := ["marcus", "elena", "kenji", "amara", "viktor", "ines", "tomas", "june", "walter", "dara"]
 const NAMES := {"marcus": "Marcus", "elena": "Elena", "kenji": "Kenji", "amara": "Amara", "viktor": "Viktor", "ines": "Inès", "tomas": "Tomás", "june": "June", "walter": "Walter", "dara": "Dara"}
@@ -47,7 +50,9 @@ var _off := Vector2.ZERO
 var _sway := Vector2.ZERO
 var _lean := Vector2.ZERO
 var _yaw := 0.0
-var _curl := -1.0
+var _curls := [-1.0, -1.0]
+var _index := [-1.0, -1.0]
+var _spin := 0.0
 var _seed := 0.0
 var _walk := "walk"
 var _idle := "idle"
@@ -56,12 +61,49 @@ var _grip := [1.22, -1.22]
 var _moving := [false, false]
 var _arm_len := Vector2(.27, .3)
 var _dir := []
+var _palm := [Vector3.LEFT, Vector3.RIGHT]   ## which way the palms face, in the rest pose
+var _flex := [Vector3.BACK, Vector3.BACK]    ## axis the knuckles bend round
+var _thumb := [Vector3.BACK, Vector3.BACK]
+var move_angle := 0.0          ## direction of travel relative to where we face
+var guard := false             ## fists up
+var act := ""                  ## one-shot action being played
+var _clip: Motion.Clip
+var _act_t := 0.0
+var _act_rate := 1.0
+var _act_full := false         ## the legs take part even on the move
+var _act_hold := false         ## stay in the last frame
+var _guard := 0.0
+var _go := 0.0                 ## 0 standing .. 1 walking or faster
+var _heading := 0.0
+var _a: Array[Quaternion] = []
+var _last: Array[Quaternion] = []
+var _last_h := 1.0
+var _last_off := Vector2.ZERO
+var _gap: Array[Quaternion] = []
+var _gap_h := 0.0
+var _gap_off := Vector2.ZERO
+var _ease := 0.0               ## transition time left
+var _ease_len := .001
+var _mark := false
+var weapon: Weapon
+var aiming := false
+var aim_at := Vector3.INF      ## point in the world the barrel follows
+var view := Transform3D.IDENTITY   ## the player's eyes, when looking through them
+var first_person := false
+var _aim := 0.0
+var _hold := 0.0
+var _recoil := 0.0
+var _bolt := 1.0
+var _reload := 1.0
+var _reload_len := 1.0
 
 func _init(id := "marcus") -> void:
 	set_character(id)
 
 func set_character(id: String) -> void:
 	who = id
+	var held := weapon.id if weapon else ""
+	weapon = null
 	for c in get_children(): c.queue_free()
 	if not _scenes.has(id): _scenes[id] = load("res://assets/characters/%s.glb" % id)
 	var root: Node3D = _scenes[id].instantiate()
@@ -90,6 +132,11 @@ func set_character(id: String) -> void:
 	Motion.ready(skel)
 	_q.resize(22)
 	_p.resize(22)
+	_a.resize(22)
+	_last.resize(22)
+	_gap.resize(22)
+	_ease = 0.0
+	act = ""
 	_bj.clear()
 	for j: String in Motion.J: _bj.append(_b[j])
 	_pelvis_y = o.call("pelvis").y
@@ -99,7 +146,16 @@ func set_character(id: String) -> void:
 	_dir = []
 	for sd: String in ["_l", "_r"]:
 		_dir.append([(o.call("lowerarm" + sd) - o.call("upperarm" + sd)).normalized(), (o.call("hand" + sd) - o.call("lowerarm" + sd)).normalized(), (o.call("middle_01" + sd) - o.call("hand" + sd)).normalized()])
-	_curl = -1.0
+	for i in 2:
+		var sd := "_l" if i == 0 else "_r"
+		var along: Vector3 = _dir[i][2]
+		var bend: Vector3 = ((o.call("middle_03" + sd) as Vector3) - o.call("middle_01" + sd)).normalized()
+		var n: Vector3 = along.cross((o.call("index_01" + sd) as Vector3) - o.call("pinky_01" + sd)).normalized()
+		_palm[i] = n * signf(n.dot(bend - along))
+		_flex[i] = along.cross(_palm[i]).normalized()
+		_thumb[i] = ((o.call("thumb_03" + sd) as Vector3) - o.call("thumb_02" + sd)).cross(_palm[i] * .5 + ((o.call("pinky_01" + sd) as Vector3) - o.call("index_01" + sd)).normalized() * .8).normalized()
+	_curls = [-1.0, -1.0]
+	_index = [-1.0, -1.0]
 	_seed = randf() * 10.0
 	# Everyone keeps their own walk.
 	var n := absi(hash(id))
@@ -114,6 +170,234 @@ func set_character(id: String) -> void:
 			var m := mi.mesh.surface_get_material(0).duplicate() as BaseMaterial3D
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			mi.material_override = m
+	_dress()
+	if held != "": hold(held)
+
+## Cloth, leather and skin should not all shine alike.
+func _dress() -> void:
+	for mi: MeshInstance3D in skel.find_children("*", "MeshInstance3D", true, false):
+		var m := mi.mesh.surface_get_material(0) as BaseMaterial3D
+		if m == null or m.has_meta("dressed"): continue
+		m.set_meta("dressed", true)
+		m.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		if mi.name.begins_with("suit"):
+			m.roughness = .92
+			m.metallic_specular = .25
+			m.normal_scale = 1.25
+			m.rim_enabled = true      # the soft edge light of woven fabric
+			m.rim = .16
+			m.rim_tint = .8
+		elif mi.name.begins_with("shoes"):
+			m.roughness = .5
+			m.metallic_specular = .45
+		elif mi.name.begins_with("hair"):
+			m.roughness = .55
+			m.metallic_specular = .4
+		elif mi.name.begins_with("eyes"):
+			m.roughness = .08
+			m.metallic_specular = .7
+		elif not mi.name.begins_with("lashes") and not mi.name.begins_with("brows"):
+			m.roughness = .56
+			m.metallic_specular = .42
+
+# --- Actions ------------------------------------------------------------------
+
+## Plays a one-shot clip over whatever the body is doing.
+func play(id: String, rate := 1.0, full := false, stay := false, blend := .14) -> void:
+	act = id
+	_clip = Motion.clips[id]
+	_act_t = 0.0
+	_act_rate = rate
+	_act_full = full
+	_act_hold = stay
+	_smooth(blend)
+
+func stop(blend := .25) -> void:
+	if act == "": return
+	act = ""
+	_smooth(blend)
+
+func act_left() -> float:
+	return 0.0 if act == "" else maxf(0.0, _clip.seconds / _act_rate - _act_t)
+
+## Carries the body from its current pose into whatever comes next without a jump.
+func _smooth(t: float) -> void:
+	_ease = t
+	_ease_len = maxf(t, .001)
+	_mark = true
+
+## A fall carries the hips away from our origin. Returns that distance in the
+## parent's space, so that the owner can move there and we can stand up in place.
+func settle() -> Vector3:
+	var o := basis * Vector3(-_last_off.x, 0, -_last_off.y)
+	_last_off = Vector2.ZERO
+	return o
+
+func _ease_in(dt: float, h: float, off: Vector2) -> Array:
+	if _mark:
+		_mark = false
+		for j in 22: _gap[j] = (_last[j] * _q[j].inverse()).normalized()
+		_gap_h = _last_h - h
+		_gap_off = _last_off - off
+	if _ease > 0.0:
+		var w := smoothstep(0.0, 1.0, _ease / _ease_len)
+		for j in 22: _q[j] = Quaternion.IDENTITY.slerp(_gap[j], w) * _q[j]
+		h += _gap_h * w
+		off += _gap_off * w
+		_ease -= dt
+	for j in 22: _last[j] = _q[j]
+	_last_h = h
+	_last_off = off
+	return [h, off]
+
+## Blends a clip over the current pose, legs and upper body by separate amounts.
+## The upper body keeps its attitude in space, whatever the hips are doing.
+func _layer(c: Motion.Clip, f: float, legs: float, body: float, h: float, loop := false) -> float:
+	var torso := _q[0] * _q[1]
+	for j in 22: _a[j] = _q[j]
+	var y := _mix(c, clampf(f, 0.0, c.frames - 1.0) if not loop else f, 1.0, loop)
+	var to := _q[0] * _q[1]
+	_q[0] = _a[0].slerp(_q[0], legs)
+	_q[1] = _q[0].inverse() * torso.slerp(to, body)
+	for j in range(2, 14): _q[j] = _a[j].slerp(_q[j], body)
+	for j in range(14, 22): _q[j] = _a[j].slerp(_q[j], legs)
+	return lerpf(h, y * _reach / Motion.leg, legs)
+
+## Legs follow the direction of travel while the chest keeps facing ahead.
+func _turn_hips(a: float) -> void:
+	if absf(a) < .01: return
+	var torso := _q[0] * _q[1]
+	_q[0] = _ry(a) * _q[0]
+	_q[1] = _q[0].inverse() * _ry(a * .3) * torso
+
+# --- Weapons ------------------------------------------------------------------
+
+func hold(id: String) -> void:
+	if weapon and weapon.id == id: return
+	if weapon: weapon.queue_free()
+	weapon = null
+	_reload = 1.0
+	_bolt = 1.0
+	_hold = 0.0
+	if id == "" or id == "fists": return
+	weapon = Weapon.new(id)
+	skel.add_child(weapon)
+
+func fired() -> void:
+	_recoil = 1.0
+	_bolt = 0.0
+	if weapon: weapon.cycle()
+
+func reload(t: float) -> void:
+	_reload = 0.0
+	_reload_len = t
+
+func muzzle() -> Vector3:
+	return weapon.global_transform * (weapon.spec.muzzle as Vector3) if weapon else global_position + Vector3.UP * 1.4
+
+func _delta(j: int) -> Quaternion:
+	return skel.get_bone_global_pose(_bj[j][0]).basis.get_rotation_quaternion() * (_bj[j][2] as Quaternion).inverse()
+
+static func _frame(point: Vector3, palm: Vector3) -> Basis:
+	var p := point.normalized()
+	var m := (palm - p * palm.dot(p)).normalized()
+	return Basis(p, m, p.cross(m))
+
+## Shoulders and head for shooting. Runs before the hands are placed.
+func _shooting_stance(pitch: float) -> void:
+	var w: float = _aim * (1.0 - _w[Mode.DRIVE])
+	if weapon == null or not weapon.spec.has("rate") or w < .005: return
+	var blade: float = weapon.spec.blade
+	var torso := _q[0] * _q[1]
+	var steady := torso.slerp(_ry(blade * .6) * _rx(.06 - pitch * .35), .75 * w)
+	_q[1] = _q[0].inverse() * steady
+	_q[2] = _q[2].slerp(_rx(-pitch * .2), w)
+	_q[3] = _q[3].slerp(_ry(blade * .4) * _rx(-pitch * .15), w)
+	var chest := steady * _q[2] * _q[3]
+	var face := _rz(-.10 if blade != 0.0 else 0.0) * _rx(-pitch * .9 + .05)
+	_q[4] = _q[4].slerp(Quaternion.IDENTITY.slerp(chest.inverse() * face, .4), w)
+	_q[5] = _q[5].slerp((chest * _q[4]).inverse() * face, w)
+
+func _hold_weapon(dt: float) -> void:
+	_recoil = _recoil * exp(-dt * 11.0)
+	_bolt = minf(1.0, _bolt + dt / 1.05)
+	_reload = minf(1.0, _reload + dt / _reload_len)
+	_hold = move_toward(_hold, 1.0, dt * 5.0)
+	var s := weapon.spec
+	var free: float = clampf(1.0 - _w[Mode.DRIVE] - _w[Mode.SIT] - _w[Mode.FALL] * .5, 0.0, 1.0)
+	weapon.visible = free > .5
+	if act in ["fall", "getup"]: free = 0.0
+	var gun: bool = s.has("rate")
+	var two: bool = s.two_handed
+	if gun:
+		var inv := skel.global_transform.affine_inverse()
+		var sl := skel.get_bone_global_pose(_bj[7][0]).origin
+		var sr := skel.get_bone_global_pose(_bj[11][0]).origin
+		var mid := (sl + sr) * .5
+		var f := Vector3(0, sin(look_pitch), cos(look_pitch))
+		if aim_at != Vector3.INF: f = (inv * aim_at - mid).normalized()
+		f = Vector3(clampf(f.x, -.9, .9), f.y, maxf(f.z, .15)).normalized()
+		var r := f.cross(Vector3.UP).normalized()
+		var u := r.cross(f)
+		var at := mid + f * .45 + u * .10 + r * .05
+		if two: at = sr + f * .60 + u * .08 - r * .055
+		if first_person:
+			var v := inv * view
+			f = -v.basis.z.normalized()
+			u = v.basis.y.normalized()
+			r = v.basis.x.normalized()
+			var ads := smoothstep(.5, 1.0, _aim) if aiming else 0.0
+			at = v.origin + (v.basis.orthonormalized() * (s.hip as Vector3).lerp(s.sight, ads))
+		var tr := Transform3D(Basis(f, u, r), at)
+		if two:
+			# Low ready: across the body, muzzle down and to the left.
+			var chest := _delta(3)
+			var cf := (chest * Vector3(.76, -.32, .56)).normalized()
+			var cr := cf.cross(Vector3.UP).normalized()
+			var low := Transform3D(Basis(cf, cr.cross(cf), cr), mid + chest * Vector3(.185, -.375, .365))
+			tr = low.interpolate_with(tr, smoothstep(0.0, 1.0, _aim))
+		# Reloading: bring the gun in and tip it towards the free hand.
+		var tip := sin(_reload * PI) if _reload < 1.0 else 0.0
+		tr = tr * Transform3D(Basis(Vector3.BACK, .10 * _recoil * float(s.kick) + .30 * tip) * Basis(Vector3.RIGHT, -.35 * tip), Vector3(-.045 * _recoil * float(s.kick) - .08 * tip, -.03 * tip, 0))
+		var w := free * _hold * (1.0 if two else maxf(smoothstep(0.0, 1.0, _aim), minf(1.0, tip * 4.0)))
+		if w > .01:
+			_place_hands(tr, w, s, mid)
+		if two and w > .5:
+			weapon.transform = tr
+			return
+	# One-handed, or lowered: the weapon goes wherever the hand goes.
+	var d := _delta(13)
+	var now := _frame(d * (_dir[1][2] as Vector3), d * (_palm[1] as Vector3))
+	var own := now * _frame(s.r_point, s.r_palm).transposed()
+	weapon.transform = Transform3D(own, skel.get_bone_global_pose(_bj[13][0]).origin - own * (s.r_wrist as Vector3))
+
+func _place_hands(tr: Transform3D, w: float, s: Dictionary, mid: Vector3) -> void:
+	var b := tr.basis
+	var rw := tr * (s.r_wrist as Vector3)
+	var lw := tr * (s.l_wrist as Vector3)
+	var hip := skel.get_bone_global_pose(_bj[0][0]).origin
+	var lp := b * (s.l_point as Vector3)
+	var rp := b * (s.r_point as Vector3)
+	if s.two_handed:
+		# Right hand works the bolt after a shot, and feeds rounds while reloading.
+		var k := smoothstep(.22, .38, _bolt) * (1.0 - smoothstep(.80, .98, _bolt))
+		var open := smoothstep(.38, .52, _bolt) * (1.0 - smoothstep(.62, .78, _bolt))
+		if _reload < 1.0:
+			var u := _reload
+			k = smoothstep(.02, .14, u) * (1.0 - smoothstep(.90, 1.0, u))
+			open = smoothstep(.12, .22, u) * (1.0 - smoothstep(.80, .90, u))
+			var belt := smoothstep(.24, .36, u) * (1.0 - smoothstep(.44, .60, u))
+			rw = rw.lerp(tr * Vector3(-.30 - .07 * open, .09, .07), k).lerp(hip + Vector3(-.20, .06, .10), belt)
+		else: rw = rw.lerp(tr * Vector3(-.30 - .07 * open, .06, .09), k)
+		weapon.open_bolt(open)
+	elif _reload < 1.0:
+		var u := _reload
+		var base := tr * Vector3(-.03, -.17, 0) - lp * .07
+		lw = lw.lerp(base, smoothstep(.04, .16, u)).lerp(hip + Vector3(.20, .02, .08), smoothstep(.20, .38, u) * (1.0 - smoothstep(.46, .64, u)))
+		lw = lw.lerp(tr * (s.l_wrist as Vector3), smoothstep(.72, .90, u))
+		weapon.show_magazine(u < .18 or u > .62)
+	_reach_for(10, rw, Vector3(-.55, -1.0, -.25), 1, rp, b * (s.r_palm as Vector3), w, .5)
+	_reach_for(6, lw, Vector3(.45, -1.0, -.1), 0, lp, b * (s.l_palm as Vector3), w, .5)
 
 ## Where to put the body in a car: hips on the cushion, lower if the roof is.
 func seat_offset(spec: Dictionary) -> Vector3:
@@ -146,69 +430,117 @@ func animate(dt: float) -> void:
 	if skel == null: return
 	_t += dt
 	var before := _s
-	_s = lerpf(_s, speed, 1.0 - exp(-dt * 8.0))
+	_s = lerpf(_s, speed, 1.0 - exp(-dt * 9.0))
 	var k := 1.0 - exp(-dt * 7.0)
 	for m in Mode.values(): _w[m] = lerpf(_w.get(m, 1.0 if m == mode else 0.0), 1.0 if m == mode else 0.0, k)
-	var proc := clampf(_w[Mode.SIT] + _w[Mode.DRIVE] + _w[Mode.FALL] + _w[Mode.COWER], 0.0, 1.0)
+	var proc := clampf(_w[Mode.SIT] + _w[Mode.DRIVE] + _w[Mode.COWER], 0.0, 1.0)
 	var y := 0.0
 	var off := Vector2.ZERO
 	if proc < .995:
 		y = _captured(dt)
 		off = _off
+		# Past sideways, step backwards instead of twisting the hips further.
+		var ahead := absf(_heading) < 1.75
+		_turn_hips(clampf(_heading if ahead else wrapf(_heading + PI, -PI, PI), -1.25, 1.25) * _go)
+	else: _go = 0.0
 	if proc > .005:
 		_posed()
 		if proc >= .995:
 			for j in 22: _q[j] = _p[j]
 		else: for j in 22: _q[j] = _q[j].slerp(_p[j], proc)
+	var h := lerpf(y, _pelvis_y + _drop, proc)
+	off *= 1.0 - proc
+	var air: float = _w[Mode.FALL]
+	if air > .01: h = _layer(Motion.clips.air, pingpong(_t * 20.0, 15.0), air, air, h)
+	_guard = move_toward(_guard, 1.0 if guard and proc < .5 else 0.0, dt * 5.0)
+	if _guard > .01:
+		var g: Motion.Clip = Motion.clips.guard
+		var gw := smoothstep(0.0, 1.0, _guard)
+		h = _layer(g, pingpong(_t * g.frames / g.seconds * .6, g.frames - 1.0), gw * (1.0 - _go), gw * lerpf(1.0, .8, _go), h)
+	if act != "":
+		var was := _act_t
+		_act_t += dt
+		var at := _act_t * _act_rate
+		var legs := 1.0 if _act_full else 1.0 - _go
+		h = _layer(_clip, at * (_clip.frames - 1) / _clip.seconds, legs, 1.0, h)
+		off = off.lerp(_sway * _reach / Motion.leg, legs)
+		if _clip.hit >= 0.0 and was * _act_rate < _clip.hit and at >= _clip.hit: struck.emit(act)
+		if at >= _clip.seconds and not _act_hold: stop()
+	var eased := _ease_in(dt, h, off)
+	h = eased[0]
+	off = eased[1]
+	_aim = move_toward(_aim, 1.0 if aiming or first_person and weapon else 0.0, dt * 6.5)
+	_shooting_stance(clampf(look_pitch, -1.0, 1.0))
 	# Looking about: the camera's pitch, or idle glances.
-	var glance: float = sin(_t * .37 + _seed) * sin(_t * .13 + _seed * 2.0) * .35 * (1.0 - _w[Mode.DRIVE] - _w[Mode.FALL]) * (1.0 - smoothstep(.5, 3.0, absf(_s)))
-	var nod := clampf(-look_pitch, -.5, .5) * .45
+	var calm := (1.0 - _aim) * (0.0 if act != "" else 1.0)
+	var glance: float = sin(_t * .37 + _seed) * sin(_t * .13 + _seed * 2.0) * .35 * (1.0 - _w[Mode.DRIVE] - _w[Mode.FALL]) * (1.0 - smoothstep(.5, 3.0, absf(_s))) * calm
+	var nod := clampf(-look_pitch, -.5, .5) * .45 * calm
 	_q[4] = Quaternion(Vector3.UP, glance * .4) * _rx(nod) * _q[4]
 	_q[5] = Quaternion(Vector3.UP, glance * .6) * _rx(nod) * _q[5]
-	for j in 22:
-		var e: Array = _bj[j]
-		skel.set_bone_pose_rotation(e[0], e[1] * _q[j] * e[2])
-	var h := lerpf(y, _pelvis_y + _drop, proc)
+	_write()
 	bob = h - _pelvis_y
-	_contact.visible = _w[Mode.DRIVE] + _w[Mode.SIT] < .4 and proc < .9
-	var lift := Vector3(off.x * (1.0 - proc), h - _pelvis_y, off.y * (1.0 - proc))
-	skel.set_bone_pose_position(_bj[0][0], _pelvis_rest + (_bj[0][1] as Quaternion) * lift)
+	_contact.visible = _w[Mode.DRIVE] + _w[Mode.SIT] < .4 and proc < .9 and h > _pelvis_y * .6
+	skel.set_bone_pose_position(_bj[0][0], _pelvis_rest + (_bj[0][1] as Quaternion) * Vector3(off.x, h - _pelvis_y, off.y))
 	# Lean into turns and accelerations, as a balancing body must.
 	if dt > .0005 and is_inside_tree():
 		var yaw := global_rotation.y
 		var rate := clampf(wrapf(yaw - _yaw, -PI, PI) / dt, -5.0, 5.0)
 		_yaw = yaw
+		_spin = lerpf(_spin, absf(rate), 1.0 - exp(-dt * 8.0))
 		var acc := clampf((_s - before) / dt, -8.0, 8.0)
-		var go: float = 1.0 - proc
-		_lean = _lean.lerp(Vector2(rate * _s * .026, acc * .020) * go, 1.0 - exp(-dt * 6.0)).limit_length(.24)
+		var go: float = (1.0 - proc) * (0.0 if _act_full and act != "" or top_level else 1.0) * (1.0 - _aim)   # top_level: at a car door
+		_lean = _lean.lerp(Vector2(rate * _s * .024, acc * .018) * go, 1.0 - exp(-dt * 6.0)).limit_length(.22)
 		_root.basis = Basis(Vector3.BACK, _lean.x) * Basis(Vector3.RIGHT, -_lean.y) * Basis(Vector3.UP, PI)
-	var curl: float = .30 + .35 * smoothstep(2.0, 4.0, _s) + .85 * _w[Mode.DRIVE]
-	if absf(curl - _curl) > .02:
-		_curl = curl
-		for i in 2:
-			var a: Quaternion = _arm_l if i == 0 else _arm_r
-			for f: String in ["index", "middle", "ring", "pinky"]:
-				for n in 3: _j("%s_0%d_%s" % [f, n + 1, "l" if i == 0 else "r"], a.inverse() * _rz((-1.0 if i == 0 else 1.0) * curl * (.8 if n == 0 else 1.0)) * a)
+	_fingers()
 	if wheel and _w[Mode.DRIVE] > .3: _hold_wheel(dt)
+	elif weapon: _hold_weapon(dt)
+
+## Relaxed hands, half-closed when running, fists in a fight, wrapped round a grip.
+func _fingers() -> void:
+	var ease: float = .16 + .60 * smoothstep(2.0, 4.0, _s) + .85 * _w[Mode.DRIVE]
+	var fist := _guard if act not in ["jab", "cross", "hook", "kick", "kick_b"] else 1.0
+	for i in 2:
+		var curl := lerpf(ease, 1.45, fist)
+		var index := curl
+		if weapon and _w[Mode.DRIVE] < .5:
+			if i == 1:
+				curl = weapon.spec.curl
+				index = weapon.spec.index
+			elif weapon.spec.two_handed or _aim > .5:
+				curl = .95
+				index = .85
+		if absf(curl - _curls[i]) + absf(index - _index[i]) < .02: continue
+		_curls[i] = curl
+		_index[i] = index
+		var sd := "_l" if i == 0 else "_r"
+		for f: String in ["index", "middle", "ring", "pinky"]:
+			var c: float = index if f == "index" else curl
+			for n in 3: _j("%s_0%d%s" % [f, n + 1, sd], Quaternion(_flex[i], c * [.80, 1.05, .75][n]))
+		var grip := smoothstep(.6, 1.2, curl)
+		for n in 3: _j("thumb_0%d%s" % [n + 1, sd], Quaternion(_thumb[i], grip * [.35, .60, .70][n]))
 
 ## Blends idle, walk, jog and run captures by speed. The phase advances by real
 ## stride length, so planted feet stay planted. Returns the pelvis height.
 func _captured(dt: float) -> float:
-	var v := absf(_s)
+	var v := maxf(absf(_s), minf(.55, _spin * .22 * _aim))   # shuffle round while aiming
 	var c := Motion.clips
 	var idle: Motion.Clip = c[_idle]
 	var walk: Motion.Clip = c[_walk]
+	var brisk: Motion.Clip = c.brisk
 	var jog: Motion.Clip = c.jog
 	var run: Motion.Clip = c.run
 	var size := _reach / Motion.leg
-	var go := smoothstep(.08, .7, v)
-	var j := smoothstep(1.9, 2.9, v)
-	var r := smoothstep(3.5, 4.7, v)
+	var go := smoothstep(.06, .7, v)
+	var n := smoothstep(1.45, 1.95, v)
+	var j := smoothstep(2.05, 2.9, v)
+	var r := smoothstep(3.6, 4.8, v)
+	_go = go
+	_heading = lerp_angle(_heading, move_angle if v > .2 else 0.0, 1.0 - exp(-dt * 9.0))
 	# Slower or faster than captured: change both step length and cadence.
-	var stride := lerpf(lerpf(walk.stride, jog.stride, j), run.stride, r) * size
-	var natural := lerpf(lerpf(walk.speed, jog.speed, j), run.speed, r) * size
+	var stride := lerpf(lerpf(lerpf(walk.stride, brisk.stride, n), jog.stride, j), run.stride, r) * size
+	var natural := lerpf(lerpf(lerpf(walk.speed, brisk.speed, n), jog.speed, j), run.speed, r) * size
 	stride *= clampf(pow(maxf(v, .1) / natural, .45), .55, 1.35)
-	_phase = fposmod(_phase + dt * _s / stride * TAU, TAU)
+	_phase = fposmod(_phase + dt * v / stride * TAU * (1.0 if absf(_heading) < 1.75 else -1.0), TAU)
 	var talk: float = _w[Mode.TALK]
 	# Idle and talk takes are played forwards then backwards, easing at the ends.
 	var tt := pingpong(_t * idle.frames / idle.seconds, idle.frames - 1.0)
@@ -237,6 +569,9 @@ func _captured(dt: float) -> float:
 		if j < .999:
 			gy = _mix(walk, ph * walk.frames, go, true)
 			goff = _sway
+			if n > .001:
+				gy = lerpf(gy, _mix(brisk, ph * brisk.frames, n * go if go < .999 or n < .999 else 1.0, true), n)
+				goff = goff.lerp(_sway, n)
 			if j > .001: gy = lerpf(gy, _mix(jog, ph * jog.frames, j * go, true), j)
 		else:
 			gy = _mix(jog, ph * jog.frames, go, true)
@@ -246,6 +581,17 @@ func _captured(dt: float) -> float:
 		_off = _off.lerp(goff * (1.0 - j), go)
 	_off *= size
 	return y * size
+
+## One frame of one clip, exactly as captured. For the clip viewer.
+func show_clip(c: Motion.Clip, f: float) -> void:
+	var y := _mix(c, f, 1.0, false)
+	_write()
+	skel.set_bone_pose_position(_bj[0][0], _pelvis_rest + (_bj[0][1] as Quaternion) * Vector3(_sway.x, y - _pelvis_y, _sway.y))
+
+func _write() -> void:
+	for j in 22:
+		var e: Array = _bj[j]
+		skel.set_bone_pose_rotation(e[0], e[1] * _q[j] * e[2])
 
 func _mix(c: Motion.Clip, f: float, w: float, loop: bool) -> float:
 	var a := int(f) % c.frames
@@ -260,14 +606,12 @@ func _mix(c: Motion.Clip, f: float, w: float, loop: bool) -> float:
 	_sway = c.sway[a].lerp(c.sway[b], t)
 	return lerpf(c.y[a], c.y[b], t)
 
-## Seated, driving, falling and cowering poses, written into _p.
+## Seated, driving and cowering poses, written into _p.
 func _posed() -> void:
 	var still: float = _w[Mode.SIT] + _w[Mode.DRIVE]
-	var fall: float = _w[Mode.FALL]
 	var cower: float = _w[Mode.COWER]
-	var tot := maxf(.001, still + fall + cower)
+	var tot := maxf(.001, still + cower)
 	still /= tot
-	fall /= tot
 	cower /= tot
 	var drive: float = _w[Mode.DRIVE] / maxf(.001, _w[Mode.SIT] + _w[Mode.DRIVE]) * still
 	var breathe := sin(_t * 1.7) * .014
@@ -277,16 +621,16 @@ func _posed() -> void:
 	var shin := acos(clampf((_ankle_room - _leg.x * cos(dh)) / _leg.y, .05, .98))
 	for i in 2:
 		var sd := 1.0 if i == 0 else -1.0
-		var h := lerpf(1.42, dh, drive) * still + (.55 if i == 0 else .1) * fall + .9 * cower
-		var kn := lerpf(1.35, dh - shin, drive) * still + (.95 if i == 0 else .5) * fall + 1.7 * cower
+		var h := lerpf(1.42, dh, drive) * still + .9 * cower
+		var kn := lerpf(1.35, dh - shin, drive) * still + 1.7 * cower
 		if drive > .1 and i == 1: kn += .04 - pedal * .05   # right foot works the pedals
 		var o := 14 + i * 4
 		_p[o] = _rz((.025 + .05 * still) * sd) * _rx(-h)
 		_p[o + 1] = _rx(kn)
-		_p[o + 2] = _rx(.5 * fall - .10 * still - .5 * cower + ((pedal * .22 if i == 1 else 0.0) + maxf(0.0, shin - .75) * .6) * drive)
+		_p[o + 2] = _rx(-.10 * still - .5 * cower + ((pedal * .22 if i == 1 else 0.0) + maxf(0.0, shin - .75) * .6) * drive)
 		_p[o + 3] = Quaternion.IDENTITY
 		reach = maxf(reach, _leg.x * cos(h) + _leg.y * cos(h - kn))
-	_drop = (reach - (_leg.x + _leg.y)) * (1.0 - clampf(still + fall, 0, 1))
+	_drop = (reach - (_leg.x + _leg.y)) * (1.0 - clampf(still, 0, 1))
 	var sway := body_sway * drive
 	_p[0] = _rx(-.06 * still)
 	_p[1] = _rz(-sway.x * .5) * _rx(breathe - .10 * still + .35 * cower + sway.y * .5)
@@ -297,12 +641,11 @@ func _posed() -> void:
 	for i in 2:
 		var sgn := 1.0 if i == 0 else -1.0
 		var a: Quaternion = _arm_l if i == 0 else _arm_r
-		var flail := sin(_t * 9.0 + i * 2.0) * .25 * fall
-		var sw := drive * 1.02 + (still - drive) * .42 + cower * 2.3 + flail
+		var sw := drive * 1.02 + (still - drive) * .42 + cower * 2.3
 		var el := .10 + drive * .55 + (still - drive) * .85 + cower * 1.7
 		var o := 6 + i * 4
 		_p[o] = Quaternion.IDENTITY
-		_p[o + 1] = _rz(sgn * (.05 + .75 * fall)) * _rx(-sw) * a
+		_p[o + 1] = _rz(sgn * .05) * _rx(-sw) * a
 		_p[o + 2] = a.inverse() * _rx(-el) * _ry(-sgn * .25 * still) * _fore[i] * a
 		_p[o + 3] = a.inverse() * _rz(-sgn * .05) * a
 
@@ -325,9 +668,9 @@ func _hold_wheel(dt: float) -> void:
 		var out := Quaternion(axis, held) * top
 		var lift := .05 if _moving[i] else .0
 		var wrist := to.origin + out * (wheel_radius + .035) + axis * (.080 + lift) - Vector3.UP * .020
-		_reach_for(6 + i * 4, wrist, Vector3(sgn * .55, -1.0, -.15), i, -axis * .92 - out * .18 + Vector3.UP * .22, -out)
+		_reach_for(6 + i * 4, wrist, Vector3(sgn * .55, -1.0, -.15), i, -axis * .92 - out * .18 + Vector3.UP * .22, -out, smoothstep(.3, .9, _w[Mode.DRIVE]))
 
-func _reach_for(o: int, target: Vector3, pole: Vector3, i: int, point: Vector3, palm: Vector3) -> void:
+func _reach_for(o: int, target: Vector3, pole: Vector3, i: int, point: Vector3, palm: Vector3, w: float, share := 0.0) -> void:
 	var clav: Array = _bj[o]
 	var gc := skel.get_bone_global_pose(clav[0])
 	var dp := gc.basis.get_rotation_quaternion() * (clav[2] as Quaternion).inverse()
@@ -343,17 +686,19 @@ func _reach_for(o: int, target: Vector3, pole: Vector3, i: int, point: Vector3, 
 	var du := Quaternion(_dir[i][0], (elbow - s).normalized())
 	var mid := du * (_dir[i][1] as Vector3)
 	var dl := Quaternion(mid.normalized(), (s + d * n - elbow).normalized()) * du
+	var mid0: Vector3 = _dir[i][1]
 	var hand := dl * (_dir[i][2] as Vector3)
 	var dh := Quaternion(hand.normalized(), point.normalized()) * dl
 	# Then roll the hand until the palm faces the rim, so the fingers close round it.
 	var pt := point.normalized()
-	var arm: Quaternion = _arm_l if i == 0 else _arm_r
-	var now := dh * (arm.inverse() * Vector3(-1.0 if i == 0 else 1.0, 0, 0))
+	var now := dh * (_palm[i] as Vector3)
 	now = (now - pt * now.dot(pt)).normalized()
 	var aim := (palm - pt * palm.dot(pt)).normalized()
-	dh = Quaternion(pt, clampf(now.signed_angle_to(aim, pt), -1.9, 1.9)) * dh
+	var roll := clampf(now.signed_angle_to(aim, pt), -1.9, 1.9)
+	dh = Quaternion(pt, roll) * dh
+	# The forearm turns with the wrist, as real ones do.
+	if share > 0.0: dl = Quaternion((dl * mid0).normalized(), roll * share) * dl
 	var qs := [dp.inverse() * du, du.inverse() * dl, dl.inverse() * dh]
-	var w: float = smoothstep(.3, .9, _w[Mode.DRIVE])
 	for n2 in 3:
 		var e: Array = _bj[o + 1 + n2]
 		skel.set_bone_pose_rotation(e[0], e[1] * _q[o + 1 + n2].slerp((qs[n2] as Quaternion).normalized(), w) * e[2])

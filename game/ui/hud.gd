@@ -29,6 +29,11 @@ var _chat_log: VBoxContainer
 var _chat: LineEdit
 var _fps: Label
 var _where := -1
+var _arms: Label
+var _arms_n: Label
+var _arms_box: Control
+var _sight: Control
+var _hurt := ColorRect.new()
 
 func _ready() -> void:
 	layer = 5
@@ -66,7 +71,47 @@ func _bar(c: Color) -> ProgressBar:
 	b.add_theme_stylebox_override("fill", UI.box(c, 2))
 	return UI.grow(b)
 
+## Crosshair: opens with spread, turns red on a person, flashes on a hit.
+func _draw_sight() -> void:
+	var pl := Game.player as Player
+	if pl == null: return
+	var c := pl.combat
+	var at := _sight.size * .5
+	if c.hit_mark > 0.0:
+		for d: Vector2 in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]: _sight.draw_line(at + d * 7.0, at + d * 14.0, Color(1, 1, 1, c.hit_mark), 2.0, true)
+	if not c.raised() and not (pl.first_person and c.gun()):
+		if c.id == "fists" and not c.pl.human.guard: return
+		_sight.draw_circle(at, 1.8, Color(1, 1, 1, .7), true, -1.0, true)
+		return
+	var col := Color(UI.BAD, .95) if c.on_target else Color(1, 1, 1, .9)
+	var gap := 5.0 + c.spread * 420.0 + pl.velocity.length() * 2.0
+	_sight.draw_circle(at, 1.6, col, true, -1.0, true)
+	for d: Vector2 in [Vector2.UP, Vector2.DOWN, Vector2.LEFT, Vector2.RIGHT]:
+		_sight.draw_line(at + d * gap, at + d * (gap + 9.0), Color(0, 0, 0, .45), 4.0)
+		_sight.draw_line(at + d * gap, at + d * (gap + 9.0), col, 2.0)
+
 func _build() -> void:
+	var red := Shader.new()
+	red.code = "shader_type canvas_item;\nuniform float amount = 0.0;\nvoid fragment() { vec2 p = UV - 0.5; COLOR = vec4(0.45, 0.02, 0.01, smoothstep(0.32, 0.75, length(p)) * amount); }"
+	_hurt.material = ShaderMaterial.new()
+	(_hurt.material as ShaderMaterial).shader = red
+	_hurt.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_hurt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	play.add_child(_hurt)
+	_sight = Control.new()
+	_sight.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_sight.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sight.draw.connect(_draw_sight)
+	play.add_child(_sight)
+	var av := UI.vbox(-6)
+	_arms_n = UI.label("", 46, UI.TEXT, "SemiBold", true)
+	_arms = UI.label("", 19, UI.TEXT)
+	for l: Label in [_arms_n, _arms]:
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		l.add_theme_constant_override("outline_size", 6)
+		l.add_theme_color_override("font_outline_color", Color(UI.INK, .6))
+		av.add_child(l)
+	_arms_box = _at(av, Control.PRESET_BOTTOM_RIGHT, Vector2(-34, -26))
 	var v := UI.vbox(6)
 	_area = UI.label("", 20, UI.TEXT, "SemiBold", true)
 	_area.add_theme_constant_override("outline_size", 6)
@@ -239,6 +284,15 @@ func _process(_dt: float) -> void:
 		_prompt_t.text = t
 		_prompt_k.text = Settings.key_name(key)
 	_car_box.visible = pl.vehicle != null
+	_sight.visible = pl.combat.able()
+	if _sight.visible: _sight.queue_redraw()
+	_hurt.visible = pl.flash > .01
+	(_hurt.material as ShaderMaterial).set_shader_parameter("amount", pl.flash * .8)
+	_arms_box.visible = pl.vehicle == null and pl.combat.id != "fists"
+	if _arms_box.visible:
+		_arms.text = pl.combat.spec().name + ("   reloading" if pl.combat.reloading() else "")
+		_arms_n.visible = pl.combat.gun()
+		if pl.combat.gun(): _arms_n.text = "%d / %d" % [pl.combat.rounds(), pl.combat.spare()]
 	if pl.vehicle:
 		var mph: bool = Settings.data.game.units == "mph"
 		_speed.text = str(int(pl.vehicle.kmh() * (.6214 if mph else 1.0)))
@@ -366,6 +420,6 @@ func list_panel(t: String, sub: String, rows: Array) -> void:
 func fade(mid: Callable) -> void:
 	var t := create_tween()
 	t.tween_property(_shade, "modulate:a", 1.0, .6)
-	t.tween_callback(mid)
+	if mid.is_valid(): t.tween_callback(mid)
 	t.tween_interval(.5)
 	t.tween_property(_shade, "modulate:a", 0.0, .8)

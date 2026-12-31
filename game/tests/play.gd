@@ -20,6 +20,12 @@ func press(a: String) -> void:
 		e.pressed = down
 		Input.parse_input_event(e)
 		await get_tree().process_frame
+## Keep walking until we are through the door, or have clearly failed to get in.
+func walk_in() -> void:
+	for i in 50:
+		if Game.indoors: break
+		await secs(.1)
+	await secs(.4)
 func fps(n: String) -> void:
 	var t := Time.get_ticks_usec()
 	for i in 45: await get_tree().process_frame
@@ -76,7 +82,7 @@ func part_a() -> void:
 	await secs(1.0)
 	await shot("cafe_front")
 	pl.test_input = {"move_forward": 1.0}
-	await secs(1.6)
+	await walk_in()
 	pl.test_input = {}
 	check(Game.indoors, "walked through the café door")
 	await secs(.6)
@@ -199,7 +205,7 @@ func part_c() -> void:
 		await boot.world.city.preload_around(pl.global_position)
 		await secs(.5)
 		pl.test_input = {"move_forward": 1.0}
-		await secs(1.6)
+		await walk_in()
 		pl.test_input = {}
 		await secs(.5)
 		check(Game.indoors, "%s (%s) can be entered" % [b.title, b.business])
@@ -248,12 +254,20 @@ func part_mp() -> void:
 	check(r.display_name == ("Lantern_j" if host else "Harbour_h") and r.human.who == ("kenji" if host else "elena"), "with the right name and look")
 	var at := Missions.place("lm:corner")
 	if host:
+		var seen := {}
+		var watch := func() -> void:
+			if not is_instance_valid(r) or r.human == null: return
+			if r.human.weapon and r.human.aiming: seen.aims = true
+			if r.human.act != "": seen[r.human.act] = true
+		get_tree().process_frame.connect(watch)
 		pl.teleport(at)
 		await boot.world.city.preload_around(at)
 		await secs(6.0)
 		pl.yaw = atan2(-(r.global_position.x - at.x), -(r.global_position.z - at.z))
 		await secs(.6)
 		await shot("mp_see")
+		get_tree().process_frame.disconnect(watch)
+		check(seen.has("aims") and seen.has("jab"), "saw the friend aim a gun and throw a punch %s" % [seen.keys()])
 		check(r.global_position.distance_to(at) < 9.0 and r.global_position.distance_to(at) > 1.0, "friend is where they stand (%.1f m)" % r.global_position.distance_to(at))
 		var far := 0.0
 		for i in 48:
@@ -272,7 +286,14 @@ func part_mp() -> void:
 		var heard := [""]
 		Net.chat.connect(func(w: String, t: String) -> void: heard[0] = w + ":" + t)
 		Net.send_chat("hello")
-		await secs(8.0)
+		await secs(1.0)
+		pl.combat.select("pistol")
+		pl.combat.ready_t = 2.0
+		await secs(2.5)
+		pl.combat.select("fists")
+		await secs(.6)
+		pl.combat.attack()
+		await secs(3.9)
 		check(heard[0] == "Lantern_j:hello", "chat comes back (%s)" % heard[0])
 		Game.p.vehicles.append({"id": "vmp", "model": "hatch", "paint": "b03020", "health": 100.0, "upgrades": {"engine": 0, "brakes": 0, "tyres": 0}})
 		var v := Dialogue.deliver("vmp")
@@ -499,7 +520,7 @@ func part_press() -> void:
 			pl.toggle_camera()
 			pl.cam.make_current()
 			pl.test_input = {"move_forward": .5}
-			await secs(1.6)
+			await walk_in()
 			await shot("press_cockpit")
 			pl.test_input = {"jump": 1.0}
 			await secs(1.5)
@@ -765,4 +786,229 @@ func part_h() -> void:
 		print("  stopped hs%d %s %s" % [i, c.model, c.who])
 	check(off == 0, "drivers are drawn in their seats")
 	check(sideways == 0, "traffic drives nose first (%d wrong)" % sideways)
+	finished = true
+
+func tap(a: String, hold := .05) -> void:
+	for down in [true, false]:
+		var e := InputEventAction.new()
+		e.action = a
+		e.pressed = down
+		Input.parse_input_event(e)
+		if down: await secs(hold)
+	await get_tree().process_frame
+
+## Someone standing `d` metres in front of the player, who will not wander off.
+func target(d: float, brave := false) -> Pedestrian:
+	var c: Pedestrians = boot.world.crowd
+	var fwd := -Basis(Vector3.UP, pl.yaw).z
+	var a := Pedestrian.new()
+	c.add_child(a)
+	a.setup(c, c._block_at_or_near(pl.global_position), 0, 0.0)
+	a.position = pl.global_position + fwd * d
+	a.position.y = pl.global_position.y
+	a.act = Pedestrian.Do.IDLE
+	a.timer = 60.0
+	a.rotation.y = pl.yaw + PI
+	a.brave = brave
+	c.all.append(a)
+	return a
+
+## Fighting and shooting with real mouse and key events.
+func part_i() -> void:
+	Game.arm()
+	await enter()
+	pl.teleport(Missions.place("lm:corner") + Vector3(0, .2, 0))
+	boot.world.sky.hour = 13.0
+	pl.yaw = .4
+	pl.teleport(pl.global_position - Basis(Vector3.UP, .4).z * 5.0)   # room for the camera behind us
+	await boot.world.city.preload_around(pl.global_position)
+	await secs(.6)
+	var c := pl.combat
+	check(c.id == "fists", "starts with bare hands")
+	var a := target(1.1)
+	await tap("attack")
+	check(pl.human.act == "jab", "left click throws a punch")
+	await secs(.22)
+	await shot("punch")
+	await secs(.25)
+	check(a.health < 100.0, "the punch lands (%.0f health left)" % a.health)
+	await tap("attack")
+	await secs(.35)
+	check(pl.human.act in ["cross", "jab"] or a.health < 85.0, "a second click follows with the other hand")
+	a.queue_free()
+	boot.world.crowd.all.erase(a)
+	await secs(1.0)
+	var b := target(1.15)
+	await tap("aim")
+	check(pl.human.act.begins_with("kick"), "right click kicks when unarmed")
+	await secs(.5)
+	await shot("kick")
+	await secs(.7)
+	check(b.act == Pedestrian.Do.DOWN and b.human.act == "fall", "the kick knocks them down")
+	await shot("knocked_down")
+	for i in 40:
+		if b.act == Pedestrian.Do.RISE: break
+		await secs(.1)
+	await secs(1.4)
+	await shot("getting_up")
+	await secs(1.8)
+	check(not b.is_down(), "and they get up again")
+	b.queue_free()
+	boot.world.crowd.all.erase(b)
+	var foe := target(1.4, true)
+	await tap("attack")
+	var hp := pl.health
+	for i in 80:
+		if pl.health < hp: break
+		await secs(.1)
+	check(pl.health < hp, "a brave one hits back (%.0f)" % pl.health)
+	await shot("fight_back")
+	foe.queue_free()
+	boot.world.crowd.all.erase(foe)
+	pl.health = 100.0
+	await tap("weapon_3")
+	check(c.id == "pistol" and pl.human.weapon != null, "3 draws the pistol")
+	await secs(.5)
+	await shot("pistol_down")
+	var far := target(9.0)
+	Input.action_press("aim")
+	await secs(.7)
+	var to := far.position + Vector3.UP * 1.25 - pl.cam.global_position
+	for i in 12:
+		to = far.position + Vector3.UP * 1.25 - pl.cam.global_position
+		pl.yaw = atan2(-to.x, -to.z)
+		pl.pitch = asin(to.normalized().y)
+		await get_tree().process_frame
+	await secs(.3)
+	check(c.on_target, "crosshair finds the target")
+	await shot("aim")
+	var n := c.rounds()
+	await tap("attack", .02)
+	await secs(.1)
+	check(c.rounds() == n - 1, "one click, one round (%d left)" % c.rounds())
+	check(far.health < 100.0, "the bullet hits (%.0f health left)" % far.health)
+	c._fire()
+	await shot("shot")
+	pl.test_input = {"move_right": 1.0}
+	await secs(.7)
+	await shot("strafe")
+	pl.test_input = {"move_back": 1.0}
+	await secs(.5)
+	pl.test_input = {}
+	await tap("attack", 1.2)
+	check(c.rounds() <= n - 5, "holding the button keeps firing (%d left)" % c.rounds())
+	Input.action_release("aim")
+	var spare := c.spare()
+	await tap("reload")
+	await secs(.6)
+	await shot("reload")
+	await secs(1.4)
+	check(c.rounds() == 15 and c.spare() < spare, "R reloads (%d / %d)" % [c.rounds(), c.spare()])
+	await tap("weapon_4")
+	await secs(.6)
+	await shot("rifle_low")
+	Input.action_press("aim")
+	await secs(.8)
+	await shot("rifle_aim")
+	n = c.rounds()
+	await tap("attack", .02)
+	await secs(.45)
+	check(c.rounds() == n - 1, "the rifle fires")
+	await shot("rifle_bolt")
+	Input.action_release("aim")
+	await press("camera")
+	await secs(.6)
+	await shot("rifle_fp")
+	await tap("weapon_3")
+	await secs(.7)
+	await shot("pistol_fp")
+	await press("camera")
+	await tap("weapon_2")
+	await secs(.4)
+	var g := target(1.3)
+	await tap("attack")
+	await secs(.2)
+	await shot("bat")
+	await secs(.8)
+	check(g.health < 60.0, "the bat connects (%.0f)" % g.health)
+	await tap("attack")
+	await secs(1.0)
+	await tap("weapon_1")
+	g.hit(200.0, Vector3.FORWARD, false, pl.global_position, true)
+	await secs(2.5)
+	check(g.act == Pedestrian.Do.DEAD, "enough damage is fatal")
+	await shot("dead")
+	pl.hurt(500.0)
+	check(pl.downed > 0.0, "the player goes down")
+	await secs(1.5)
+	await shot("player_down")
+	await secs(3.0)
+	check(pl.downed <= 0.0 and pl.health == 100.0, "and wakes up patched up")
+	finished = true
+
+## Weather and clock settings, and what they look like.
+func part_w() -> void:
+	await enter()
+	pl.teleport(Missions.place("lm:corner") + Vector3(0, .2, 0))
+	await boot.world.city.preload_around(pl.global_position)
+	var s: SkyWeather = boot.world.sky
+	Game.hud.open(PauseMenu.new("Settings"))
+	await secs(.3)
+	var panel: SettingsPanel = Game.hud._modal.find_children("*", "VBoxContainer", true, false).filter(func(x: Node) -> bool: return x is SettingsPanel)[0]
+	panel.show_page("World")
+	await secs(.3)
+	await shot("settings_world")
+	var pick: OptionButton = panel.find_children("*", "OptionButton", true, false)[0]
+	for i in pick.item_count: if pick.get_item_text(i) == "Snow": pick.item_selected.emit(i)
+	check(s.kind == "snow" and Settings.data.world.weather == "Snow", "choosing snow in Settings changes the sky")
+	Game.hud.close_panel()
+	s._next = .1
+	await secs(1.0)
+	check(s.kind == "snow", "a chosen weather stays")
+	Settings.put("world", "flow", false)
+	var h := s.hour
+	await secs(1.0)
+	check(is_equal_approx(s.hour, h), "the clock can be stopped")
+	Settings.put("world", "flow", true)
+	await secs(.5)
+	check(s.hour > h, "and started")
+	for k: Array in [["clear", 10.0], ["storm", 15.0], ["fog", 8.0], ["snow", 12.0], ["snow", 21.0]]:
+		s.hour = k[1]
+		s.set_weather(k[0], true)
+		pl.test_input = {"move_forward": 1.0}
+		await secs(2.2)
+		await shot("w_%s_%d" % k)
+	pl.test_input = {}
+	await fps("snow")
+	Settings.put("world", "weather", "Automatic")
+	s.choose("Automatic")
+	s._next = .1
+	var was := s._next
+	await secs(.4)
+	check(s._next > was, "Automatic weather carries on by itself")
+	finished = true
+
+## Start, enter the city, stop. Run many times over to catch rare start-up faults.
+## Only as far as the menu, for starting many times over.
+func part_menu() -> void: finished = true
+
+## Loading and streaming over and over: the threads that build blocks, and leaving for the menu mid-build.
+func part_soak() -> void:
+	await enter()
+	var lots := CityLayout.shared().lots
+	var until := Time.get_ticks_msec() + 45000
+	var hops := 0
+	while Time.get_ticks_msec() < until:
+		pl.teleport(lots[(hops * 7919) % lots.size()].door_world() + Vector3(0, .3, 0))
+		await secs(.05 + .15 * (hops % 4))
+		hops += 1
+		if hops % 40 == 0:
+			await boot.show_menu()
+			await enter()
+			print("  menu and back after %d hops" % hops)
+	check(true, "%d jumps across the city" % hops)
+	finished = true
+
+func part_boot() -> void:
+	await enter()
 	finished = true

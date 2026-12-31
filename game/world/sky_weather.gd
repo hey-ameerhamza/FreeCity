@@ -4,10 +4,10 @@ extends Node3D
 
 signal weather_changed(kind: String)
 
-const KINDS := {  # cover, wetness target, rain, fog density, wind
+const KINDS := {  # cover, wetness target, rain, fog density, wind, snow
 	"clear": [.18, 0.0, 0.0, .00035, .25], "cloudy": [.55, 0.0, 0.0, .0006, .45],
 	"overcast": [.92, 0.05, 0.0, .0011, .6], "rain": [.96, 1.0, 1.0, .0020, .9],
-	"storm": [1.0, 1.0, 1.7, .0030, 1.6], "fog": [.8, .15, 0.0, .0110, .1],
+	"storm": [1.0, 1.0, 1.7, .0030, 1.6], "fog": [.8, .15, 0.0, .0110, .1], "snow": [.93, 0.0, 0.0, .0042, .3, 1.0],
 }
 const DAY_MINUTES := 36.0
 var hour := 9.0
@@ -25,6 +25,11 @@ var _next := 240.0
 var _flash := 0.0
 var _sky := ShaderMaterial.new()
 var _drops := GPUParticles3D.new()
+var _flakes := GPUParticles3D.new()
+var snow := 0.0                ## falling
+var cover := 0.0               ## lying on the ground
+var _hurry := 0.0              ## the player just chose this weather; do not make them wait
+var _thunder := -1.0
 var _lamps: Array[SpotLight3D] = []
 var _lamp_t := 0.0
 var city: City
@@ -97,6 +102,39 @@ func _setup_rain() -> void:
 	_drops.visible = false
 	add_child(_drops)
 
+	var fm := pm.duplicate() as ParticleProcessMaterial
+	fm.emission_box_extents = Vector3(17, 6, 17)
+	fm.direction = Vector3(.25, -1, .1)
+	fm.spread = 14.0
+	fm.initial_velocity_min = 1.1
+	fm.initial_velocity_max = 1.9
+	fm.turbulence_enabled = true
+	fm.turbulence_noise_strength = .7
+	fm.turbulence_noise_scale = 3.0
+	fm.turbulence_influence_min = .05
+	fm.turbulence_influence_max = .14
+	fm.scale_min = .6
+	fm.scale_max = 1.5
+	var fq := QuadMesh.new()
+	fq.size = Vector2.ONE * .030
+	var f := StandardMaterial3D.new()
+	f.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	f.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	f.albedo_texture = FX._soft()
+	f.albedo_color = Color(.93, .95, 1.0, .9)
+	f.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	f.billboard_keep_scale = true
+	fq.material = f
+	_flakes.process_material = fm
+	_flakes.draw_pass_1 = fq
+	_flakes.amount = 2200
+	_flakes.lifetime = 7.0
+	_flakes.preprocess = 5.0
+	_flakes.visibility_aabb = AABB(Vector3(-24, -24, -24), Vector3(48, 48, 48))
+	_flakes.emitting = false
+	_flakes.visible = false
+	add_child(_flakes)
+
 func set_lamp_count(n: int) -> void:
 	lamp_count = n
 	while _lamps.size() > n: _lamps.pop_back().queue_free()
@@ -119,20 +157,40 @@ func set_weather(k: String, instant := false) -> void:
 	if instant:
 		var t: Array = KINDS[k]
 		_cover = t[0]; _wet = t[1]; rain = t[2]; _fog = t[3]; _wind = t[4]
+		snow = t[5] if t.size() > 5 else 0.0
+		cover = snow
 		apply()
 
+## "Automatic" lets the weather change by itself; anything else stays put.
+func choose(what: String) -> void:
+	if what == "Automatic":
+		_next = randf_range(60.0, 160.0)
+		return
+	set_weather(what.to_lower())
+	_hurry = 9.0
+
 func _process(dt: float) -> void:
-	if running: hour = fposmod(hour + dt * 24.0 / (DAY_MINUTES * 60.0), 24.0)
+	var mine := not Game.is_client()   # online, the server keeps the clock
+	if running and (Settings.data.world.flow or not mine): hour = fposmod(hour + dt * 24.0 / ((Settings.data.world.day if mine else DAY_MINUTES) * 60.0), 24.0)
 	var t: Array = KINDS[kind]
-	var k := 1.0 - exp(-dt * .12)
+	var fast := 6.0 if _hurry > 0.0 else 1.0
+	_hurry -= dt
+	var k := 1.0 - exp(-dt * .12 * fast)
 	_cover = lerpf(_cover, t[0], k)
-	_wet = move_toward(_wet, t[1], dt * (.03 if t[1] > _wet else .008))
+	_wet = move_toward(_wet, maxf(t[1], .35 if cover > .1 and t.size() < 6 else 0.0), dt * (.03 if t[1] > _wet else .008) * fast)
+	snow = lerpf(snow, t[5] if t.size() > 5 else 0.0, k)
+	cover = move_toward(cover, 1.0 if snow > .4 else 0.0, dt * .02 * fast)
 	rain = lerpf(rain, t[2], k)
 	_fog = lerpf(_fog, t[3], k)
 	_wind = lerpf(_wind, t[4], k)
-	if kind == "storm" and randf() < dt * .06: _flash = 1.0
+	if kind == "storm" and randf() < dt * .06:
+		_flash = 1.0
+		_thunder = randf_range(.5, 3.5)
+	if _thunder > 0.0:
+		_thunder -= dt
+		if _thunder <= 0.0: Sfx.ui("thunder", -14.0 if Game.indoors else -3.0)
 	_flash = maxf(0.0, _flash - dt * 3.5)
-	if running and not Game.is_client():
+	if running and mine and Settings.data.world.weather == "Automatic":
 		_next -= dt
 		if _next <= 0.0:
 			_next = randf_range(200.0, 420.0)
@@ -144,6 +202,11 @@ func _process(dt: float) -> void:
 		_drops.visible = vis
 		_drops.emitting = vis
 		_drops.amount_ratio = clampf(rain / 1.7, .1, 1.0)
+		var fl := snow > .05 and not Game.indoors
+		_flakes.visible = fl
+		_flakes.emitting = fl
+		_flakes.amount_ratio = clampf(snow, .1, 1.0) * (.5 if Settings.data.video.preset == "Low" else 1.0)
+		_flakes.global_position = cam.global_position + Vector3(0, 3, 0) - cam.global_basis.z * 7.0
 		_drops.global_position = cam.global_position + Vector3(0, 9, 0) - cam.global_basis.z * 6.0
 	_lamp_t -= dt
 	if _lamp_t <= 0.0 and city and cam:
@@ -215,6 +278,7 @@ func apply() -> void:
 	RenderingServer.global_shader_parameter_set("night", night)
 	RenderingServer.global_shader_parameter_set("wetness", _wet)
 	RenderingServer.global_shader_parameter_set("wind", _wind)
+	RenderingServer.global_shader_parameter_set("snow", cover)
 	if Mats.lamp_glow: Mats.lamp_glow.emission_energy_multiplier = night * 5.0
 
 func clock() -> String:

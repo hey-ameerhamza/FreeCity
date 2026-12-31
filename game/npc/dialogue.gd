@@ -39,10 +39,11 @@ func _buy(b: CityLayout.Lot) -> void:
 		if it.get("health", 0): sub.append("+%d health" % it.health)
 		if it.get("stamina", 0): sub.append("+%d energy" % it.stamina)
 		if it.has("repair"): sub.append("Restores %d%% condition" % it.repair)
-		if it.has("tool"): sub.append("Press %s to switch on" % Settings.key_name("torch"))
+		if it.has("pack"): sub.append("Loads with %s" % Settings.key_name("reload"))
+		elif it.has("tool"): sub.append("Press %s to switch on" % Settings.key_name("torch"))
 		rows.append({"title": it.name, "sub": ", ".join(sub), "price": it.price, "tag": "Own %d" % Game.count(id) if Game.count(id) else "", "cb": func() -> void:
 			if Game.pay(it.price):
-				Game.give(id)
+				Game.give(id, it.get("pack", 1))
 				Game.note_shop(b.title)
 				_buy(b)})
 	Game.hud.list_panel(b.title, Businesses.TYPES[b.business].label, rows)

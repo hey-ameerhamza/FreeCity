@@ -61,11 +61,23 @@ void fragment() {
 		vec3 nm = texture(normal_tex, vec3(wpos.xz / 4.0, layer)).xyz * 2.0 - 1.0;
 		NORMAL = normalize((VIEW_MATRIX * vec4(nm.x, max(nm.z, 0.4) * 1.3, -nm.y, 0.0)).xyz);
 	}
+	float near = 1.0 - smoothstep(3.0, 12.0, -VERTEX.z);
+	if (detail > 0.5 && near > 0.01) {
+		float fine = dot(texture(albedo_tex, vec3(wpos.xz * 1.17 + 0.2, layer)).rgb, vec3(0.333));
+		c *= mix(1.0, clamp(fine / max(dot(even, vec3(0.333)), 0.02), 0.5, 1.6), near * 0.4);
+	}
 	float gutter = smoothstep(half_w - 1.6, half_w, ax) * 0.18;
 	float puddle = smoothstep(0.55, 0.68, vnoise(wpos.xz * 0.21) * 0.65 + vnoise(wpos.xz * 1.3) * 0.35 + gutter) * wetness;
 	c *= mix(1.0, 0.52, wetness);
 	r = mix(mix(r, 0.36, wetness), 0.04, puddle);
 	NORMAL = normalize(mix(NORMAL, up, puddle * 0.92));
+	if (snow > 0.01) {
+		// Traffic keeps the wheel tracks half clear.
+		float track = exp(-pow((lx - 0.25) * 7.0, 2.0)) + exp(-pow((lx - 0.75) * 7.0, 2.0));
+		float s = snow_here(wpos.xz, 1.0) * (1.0 - 0.72 * clamp(track, 0.0, 1.0) * step(5.2, ends));
+		c = mix(c, vec3(0.74, 0.78, 0.84), s * 0.9);
+		r = mix(r, 0.7, s);
+	}
 	ALBEDO = c;
 	ROUGHNESS = r;
 	SPECULAR = 0.5;

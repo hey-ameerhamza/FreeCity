@@ -88,7 +88,8 @@ func _next_shot() -> void:
 func play(progress := Callable()) -> void:
 	sky.running = true
 	sky.hour = Game.p.hour
-	sky.set_weather("clear", true)
+	var w: String = Settings.data.world.weather
+	sky.set_weather("clear" if w == "Automatic" or Net.online() else w.to_lower(), true)
 	var face := 0.0
 	var at := Vector3(Game.p.pos[0], Game.p.pos[1], Game.p.pos[2])
 	if at.length() < 1.0:

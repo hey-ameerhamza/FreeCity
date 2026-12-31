@@ -4,7 +4,8 @@ extends CharacterBody3D
 
 signal vehicle_changed(v: Vehicle)
 const WALK := 1.75
-const JOG := 3.5
+const AIM := 1.6
+const JOG := 3.4
 const SPRINT := 5.9
 var human: Human
 var cam := Camera3D.new()
@@ -19,8 +20,15 @@ var near_traffic: Traffic.Car = null   ## a stopped car in traffic we could take
 var yaw := 0.0
 var pitch := -.12
 var torch := SpotLight3D.new()
+var combat := Combat.new()
+var face := 0.0                ## heading to hold for a moment while striking
+var face_t := 0.0
+var lunge := 0.0
+var downed := 0.0             ## time left lying on the ground
+var flash := 0.0              ## red edge of the screen after being hurt
 var test_input := {}            ## automated tests drive the player through this
 var _dist := 3.6
+var _near := 0.0              ## camera pulled in over the shoulder
 var _air := 0.0
 var _step := 0.0
 var _look_idle := 0.0
@@ -63,6 +71,8 @@ func _ready() -> void:
 	torch.visible = false
 	cam.add_child(torch)
 	_last = global_position
+	combat.pl = self
+	add_child(combat)
 
 func locked() -> bool: return Game.ui_open > 0
 
@@ -77,10 +87,11 @@ func _held(a: String) -> bool:
 func _unhandled_input(e: InputEvent) -> void:
 	if locked(): return
 	if e is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		var s: float = lerpf(.0008, .0055, Settings.data.game.sensitivity)
+		var s: float = lerpf(.0008, .0055, Settings.data.game.sensitivity) * clampf(cam.fov / float(Settings.data.game.fov), .3, 1.0)
 		yaw -= e.relative.x * s
 		pitch = clampf(pitch - e.relative.y * s * (-1.0 if Settings.data.game.invert_y else 1.0), -1.25, 1.1)
 		_look_idle = 0.0
+	elif combat.input(e): return
 	elif e.is_action_pressed("camera"): toggle_camera()
 	elif e.is_action_pressed("interact"): interact()
 	elif e.is_action_pressed("vehicle"): use_vehicle()
@@ -101,11 +112,13 @@ func _apply_view() -> void:
 	human.set_head_visible(not first_person or (vehicle != null and _board < .82))
 
 func interact() -> void:
+	if downed > 0.0: return
 	if seated: stand()
 	elif focus and is_instance_valid(focus) and focus.enabled and focus.action.is_valid(): focus.action.call()
 	elif vehicle == null: use_vehicle()   # E works on cars too when nothing else is in reach
 
 func use_vehicle() -> void:
+	if downed > 0.0: return
 	if vehicle:
 		if _board >= 1.0: leave_vehicle()
 	elif _alight < 1.0: return
@@ -201,14 +214,33 @@ func stand() -> void:
 	reset_physics_interpolation()
 
 func hurt(n: float) -> void:
+	if downed > 0.0: return
 	health = maxf(0, health - n)
 	Game.p.health = health
+	flash = clampf(n / 18.0, .35, 1.0)
+	_shake = maxf(_shake, .14)
+	if health > 0.0 and vehicle == null and human.act == "" and seated == null:
+		var how: String = ["hit_a", "hit_b"].pick_random()
+		human.play(how, 1.0, false, false, .06)
+		combat.tell(how)
 	if health <= 0.0: _collapse()
 
 func _collapse() -> void:
 	if vehicle:
 		vehicle.linear_velocity = Vector3.ZERO
 		leave_vehicle()
+	elif seated == null:
+		downed = 3.4
+		velocity = Vector3.ZERO
+		human.play("fall", 1.25, true, true)
+		combat.tell("fall")
+		if Game.hud: get_tree().create_timer(2.5).timeout.connect(func() -> void: if Game.hud: Game.hud.fade(Callable()))
+		return
+	_revive()
+
+func _revive() -> void:
+	downed = 0.0
+	human.stop(.01)
 	var fee := mini(120, int(Game.p.cash))
 	if fee > 0: Game.earn(-fee)
 	Game.toast.emit("You blacked out", "Paramedics patched you up for $%d." % fee, "warn")
@@ -241,19 +273,36 @@ func _physics_process(dt: float) -> void:
 		_drive(dt)
 		return
 	if seated or _alight < 1.0: return
+	if downed > 0.0:
+		downed -= dt
+		velocity = Vector3(0, velocity.y - 12.5 * dt, 0)
+		move_and_slide()
+		if downed <= 0.0: _revive()
+		return
+	face_t -= dt
 	var x := _axis("move_left", "move_right")
 	var z := _axis("move_forward", "move_back")
 	var wish := Vector2(x, z).limit_length(1.0)
 	var dir := Basis(Vector3.UP, yaw) * Vector3(wish.x, 0, wish.y)
-	var sprinting := _held("sprint") and stamina > 1.0 and wish.length() > .1
-	var top := SPRINT if sprinting else (WALK if Game.indoors else JOG)
+	var up := combat.raised()
+	var striking := human.act in Combat.BLOW
+	var sprinting := _held("sprint") and stamina > 1.0 and wish.length() > .1 and not up
+	var top := SPRINT if sprinting else (WALK if Game.indoors or not Settings.data.game.jog else JOG)
+	if up: top = AIM
+	if striking: top = .9
 	stamina = clampf(stamina + dt * (-7.0 if sprinting else 11.0), 0, 100)
 	var flat := Vector3(velocity.x, 0, velocity.z)
-	flat = flat.lerp(dir * top, 1.0 - exp(-dt * (10.0 if is_on_floor() else 1.6)))
+	# People gather speed over a step or two and stop a little quicker.
+	flat = flat.lerp(dir * top, 1.0 - exp(-dt * ((6.5 if wish.length() > .1 else 9.0) if is_on_floor() else 1.6)))
+	if lunge > 0.0:
+		flat = -human.global_basis.z * lunge
+		lunge = maxf(0.0, lunge - dt * 16.0)
 	velocity.x = flat.x
 	velocity.z = flat.z
 	if is_on_floor():
-		if _air > .25: Sfx.at("step", global_position, 0, .7)
+		if _air > .25:
+			Sfx.at("step", global_position, 0, .7)
+			if human.act == "" and flat.length() < 2.0: human.play("land", 1.9, false, false, .08)
 		_air = 0.0
 		if _held("jump") and not Game.indoors: velocity.y = 4.3
 	else:
@@ -262,10 +311,12 @@ func _physics_process(dt: float) -> void:
 	var want := velocity
 	move_and_slide()
 	_climb(want, dt)
-	if flat.length() > .3:
-		human.rotation.y = lerp_angle(human.rotation.y, atan2(-flat.x, -flat.z), 1.0 - exp(-dt * 11.0))
-	elif first_person: human.rotation.y = lerp_angle(human.rotation.y, yaw, 1.0 - exp(-dt * 8.0))
-	human.mode = Human.Mode.FALL if _air > .35 else Human.Mode.MOVE
+	var heading := atan2(-flat.x, -flat.z)
+	if up or first_person: human.rotation.y = lerp_angle(human.rotation.y, yaw, 1.0 - exp(-dt * 14.0))
+	elif face_t > 0.0: human.rotation.y = lerp_angle(human.rotation.y, face, 1.0 - exp(-dt * 16.0))
+	elif flat.length() > .3: human.rotation.y = lerp_angle(human.rotation.y, heading, 1.0 - exp(-dt * 8.5))
+	human.move_angle = wrapf(heading - human.rotation.y, -PI, PI) if (up or first_person or face_t > 0.0) and flat.length() > .3 else 0.0
+	human.mode = Human.Mode.FALL if _air > .12 else Human.Mode.MOVE
 	human.speed = flat.length()
 	Game.p.stats.walked += flat.length() * dt
 	_step += flat.length() * dt
@@ -331,8 +382,16 @@ func _process(dt: float) -> void:
 	elif seated: human.position = Vector3(0, -human._hip, 0)
 	else: human.position = Vector3.ZERO
 	human.look_pitch = pitch
-	human.animate(dt)
-	_camera(dt)
+	flash = maxf(0.0, flash - dt * 1.6)
+	if vehicle:
+		human.first_person = false
+		human.animate(dt)
+		_camera(dt)
+	else:   # hands follow the eyes, so the eyes move first
+		_camera(dt)
+		human.first_person = first_person and seated == null and _alight >= 1.0
+		human.view = cam.global_transform
+		human.animate(dt)
 	_scan -= dt
 	if _scan <= 0.0:
 		_scan = .12
@@ -341,18 +400,23 @@ func _process(dt: float) -> void:
 ## Walk to the door, open it, swing in, pull it shut.
 func _getting_in(dt: float, x: Transform3D, sit: Transform3D) -> void:
 	var was := _board
-	_board = minf(1.0, _board + dt / BOARD_TIME)
 	var up := _from.origin.y
 	var spot := x * vehicle.door_spot()
 	spot.y = up
+	# From further off, take the time a brisk walk needs instead of skidding there.
+	var way := _from.origin.distance_to(spot)
+	var pace := clampf(2.4 * .30 * BOARD_TIME / maxf(way, .01), .3, 1.0) if _board < .30 else 1.0
+	_board = minf(1.0, _board + dt / BOARD_TIME * pace)
 	var stand := Transform3D(Basis(Vector3.UP, x.basis.get_euler().y - .55), spot)
 	if _board < .30:
 		var u := smoothstep(0.0, .30, _board)
 		var p := _from.origin.lerp(spot, u)
 		human.mode = Human.Mode.MOVE
-		human.speed = _from.origin.distance_to(spot) / (.30 * BOARD_TIME) * .8
+		human.speed = way / (.30 * BOARD_TIME) * pace * 6.0 * (_board / .30) * (1.0 - _board / .30)   # as fast as smoothstep moves us
 		human.global_transform = Transform3D(Basis(_from.basis.get_rotation_quaternion().slerp(stand.basis.get_rotation_quaternion(), u)), p)
+		human.move_angle = wrapf(atan2(_from.origin.x - spot.x, _from.origin.z - spot.z) - human.global_rotation.y, -PI, PI) if way > .3 else 0.0
 	else:
+		human.move_angle = 0.0
 		var u := smoothstep(.36, .82, _board)
 		human.speed = 0.0
 		human.mode = Human.Mode.DRIVE if _board > .40 else Human.Mode.MOVE
@@ -417,14 +481,17 @@ func _camera(dt: float) -> void:
 		var pivot := x.origin + Vector3.UP * (float(vehicle.spec.height) + .25)
 		_place(pivot, float(vehicle.spec.length) * 1.05 + 1.3 + sp * .02, dt, jitter, [vehicle.get_rid()])
 		return
-	cam.fov = lerpf(cam.fov, base + (5.0 if human.speed > 5.0 else 0.0), 1.0 - exp(-dt * 5))
+	var zoom: float = combat.spec().get("zoom", 1.0) if combat.aiming else 1.0
+	_near = lerpf(_near, 1.0 if combat.raised() else 0.0, 1.0 - exp(-dt * 9.0))
+	cam.fov = lerpf(cam.fov, (base + (5.0 if human.speed > 5.0 else 0.0)) * zoom, 1.0 - exp(-dt * 10))
 	var o := get_global_transform_interpolated().origin
 	if first_person:
+		_hide_body(false)
 		var h := (1.63 if not seated else .66) + human.bob * .7 * float(not seated)
 		cam.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, pitch), o + Vector3.UP * h - Basis(Vector3.UP, yaw).z * .14)
 		return
-	var shoulder := Basis(Vector3.UP, yaw).x * (.42 if not Game.indoors else .3)
-	_place(o + Vector3.UP * (1.52 if not seated else .75) + shoulder, 2.1 if Game.indoors else 3.3, dt, jitter, [get_rid()])
+	var shoulder := Basis(Vector3.UP, yaw).x * lerpf(.42 if not Game.indoors else .3, .64 if combat.spec().two_handed else .52, _near)
+	_place(o + Vector3.UP * (1.52 if not seated else .75) + shoulder, lerpf(2.1 if Game.indoors else 3.3, 1.55, _near), dt, jitter, [get_rid()])
 
 func _hide_body(hide: bool) -> void:
 	# Backed against a wall, the camera would sit inside the character's head.
@@ -443,7 +510,7 @@ func _find_focus() -> void:
 	focus = null
 	near_vehicle = null
 	near_traffic = null
-	if vehicle or seated or _alight < 1.0: return
+	if vehicle or seated or _alight < 1.0 or downed > 0.0 or combat.raised() or human.guard: return   # not mid-fight
 	var best := INF
 	var fwd := -Basis(Vector3.UP, yaw).z
 	for i: Interactable in get_tree().get_nodes_in_group("interact"):

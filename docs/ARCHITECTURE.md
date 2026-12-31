@@ -10,9 +10,19 @@
 
 ## The city
 
-`game/world/city_layout.gd` generates roads, blocks, lots and businesses from one fixed seed. Geometry, traffic, GPS, both maps and mission placement all read it, so they can't disagree. `city.gd` streams detail in around the player, building meshes on worker threads. Distant buildings are always present as simple boxes.
+`game/world/city_layout.gd` generates roads, blocks, lots and businesses from one fixed seed. Geometry, traffic, GPS, both maps and mission placement all read it, so they can't disagree. `city.gd` streams detail in around the player, building meshes in the background. Distant buildings are always present as simple boxes.
+
+Only one worker thread builds at a time. In Godot 4.7, two threads that run the same untyped script line for the first time together can crash the game, so don't hand script code to `WorkerThreadPool.add_group_task`.
 
 Surfaces share two texture arrays, so a whole block draws in two or three calls. Window interiors are drawn in the facade shader, not modelled.
+
+## People and fighting
+
+`game/npc/human.gd` builds every pose in layers: motion capture blended by speed, then one-shot clips such as punches and falls, then arm IK that puts hands on steering wheels and weapons. When the layers change, the difference between the old and new pose fades out, so nothing jumps.
+
+`game/assets/motion/motion.json` holds the clips. `tools/motion/build_motion.py` makes it from CMU BVH files and the Quaternius Universal Animation Library; its last section lists which frames of which take are used.
+
+`game/player/combat.gd` decides what a blow or bullet hits. Pedestrians have no physics bodies, so shots test them with a ray against each person's height and width (`Pedestrians.ray`). `game/weapons/weapon.gd` lists damage, ammunition and grip points for each weapon.
 
 ## Online play
 
@@ -23,7 +33,7 @@ Surfaces share two texture arrays, so a whole block draws in two or three calls.
 
 Clients move themselves. The server rejects malformed state and impossible speeds, but it does not simulate physics, so a modified client could still cheat in smaller ways.
 
-Shared between players: position, animation, vehicles, clothing, chat, clock, weather and traffic lights. **Not** shared: ambient traffic, pedestrians, mission progress and shop purchases. Players can't ride as passengers.
+Shared between players: position, animation, weapons, vehicles, clothing, chat, clock, weather and traffic lights. **Not** shared: damage, ambient traffic, pedestrians, mission progress and shop purchases. Players can't ride as passengers.
 
 ## Tests
 
@@ -47,4 +57,8 @@ godot --path game res://tests/play.tscn -- --test-profile <folder> <part>
 | `f` | Car prompts, getting in and out, wheels, steering, cockpit, taking a car from traffic |
 | `g` | Every car model with its driver aboard |
 | `h` | Traffic: drivers seated, cars nose first in their lanes |
+| `i` | Punching, kicking, shooting, reloading, being knocked out |
+| `w` | Weather and clock settings, snow |
+| `menu`, `boot` | Only as far as the menu, or into the city; for starting many times over |
+| `soak` | 45 seconds of jumping across the city and going back to the menu |
 | `mp h <api>` and `mp j <api>` | Two clients against a live API and server |

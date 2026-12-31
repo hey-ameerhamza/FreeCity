@@ -9,7 +9,7 @@ signal joined
 signal left(reason: String)
 
 const RATE := 1.0 / 20.0
-const PROTOCOL := 1
+const PROTOCOL := 2
 var token := ""
 var account := {}
 var party := {}
@@ -157,7 +157,7 @@ func _pack() -> Array:
 	if pl.vehicle:
 		var v := pl.vehicle
 		return [1, v.global_position, v.global_basis.get_rotation_quaternion(), v.linear_velocity, v.model, v.paint, v.steer, v.brake > .05, v.lights, v.rpm]
-	return [0, pl.global_position, pl.human.rotation.y, pl.human.speed, pl.human.mode, pl.pitch]
+	return [0, pl.global_position, pl.human.rotation.y, pl.human.speed, pl.human.mode, pl.pitch, pl.human.move_angle, Weapon.ORDER.find(pl.combat.id), pl.human.aiming or pl.human.guard, pl.combat.last_act, pl.combat.act_seq]
 
 func send_identity() -> void: if online(): _identity.rpc_id(1, identity())
 func send_chat(t: String) -> void:

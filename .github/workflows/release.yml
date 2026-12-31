@@ -1,4 +1,4 @@
-# Push a tag like v0.2.0 to test, build and publish the Windows installer.
+# Push a tag like v0.2.1 to test, build and publish the Windows installer.
 # Push a release/* branch for the same without publishing.
 name: Release
 on:

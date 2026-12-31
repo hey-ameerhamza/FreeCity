@@ -1,6 +1,6 @@
 class_name Motion
 extends RefCounted
-## Motion-capture clips (CMU Graphics Lab, see CREDITS.txt) prepared for our rig.
+## Motion-capture and hand-made clips (see CREDITS.txt) prepared for our rig.
 ## Every clip becomes a table of parent-relative joint rotations plus the pelvis
 ## height at which the lowest foot rests on the ground.
 
@@ -16,13 +16,19 @@ class Clip:
 	var q: Array = []                 ## frames x joints of Quaternion
 	var y := PackedFloat32Array()     ## pelvis height, metres
 	var sway := PackedVector2Array()
+	var hit := -1.0                   ## seconds until a strike lands
 
 static var clips := {}
 static var leg := 1.0                 ## reference leg length
 
+## How much flesh surrounds each joint, so that a lying body rests on the ground.
+const BULK := {"pelvis": .115, "spine_03": .12, "head": .09, "upperarm": .06, "lowerarm": .045, "hand": .03, "calf": .055, "foot": .05, "ball": .02}
+
 static func ready(skel: Skeleton3D) -> void:
-	if not clips.is_empty(): return
-	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://assets/motion/motion.json"))
+	if clips.is_empty(): read(skel, "res://assets/motion/motion.json")
+
+static func read(skel: Skeleton3D, path: String) -> void:
+	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(path))
 	var at := func(n: String) -> Vector3: return skel.get_bone_global_rest(skel.find_bone(n)).origin
 	leg = (at.call("thigh_l") as Vector3).distance_to(at.call("calf_l")) + (at.call("calf_l") as Vector3).distance_to(at.call("foot_l"))
 	# Rotations that carry our rest pose onto the capture's T-pose.
@@ -41,8 +47,10 @@ static func ready(skel: Skeleton3D) -> void:
 		c.seconds = s.seconds
 		c.stride = float(s.stride) * leg
 		c.speed = c.stride / c.seconds
-		var run := id in ["jog", "run"]
+		c.hit = float(s.get("hit", -1.0))
+		var free: bool = s.get("free", false)      # the feet leave the ground, or the body lies on it
 		var low := PackedFloat32Array()
+		var need := PackedFloat32Array()
 		for f in c.frames:
 			var g: Array[Quaternion] = []
 			for j in J.size():
@@ -63,10 +71,23 @@ static func ready(skel: Skeleton3D) -> void:
 				var toe := g[t + 2] * Vector3(ball.x - ank.x, -ank.y, ball.z - ank.z)
 				m = minf(m, p.y + minf(heel.y, toe.y))
 			low.append(-m)
+			if free: need.append(_clearance(skel, g))
 			c.sway.append(Vector2(s.sway[f * 2], s.sway[f * 2 + 1]) * leg)
-		if run:   # keep the flight phase: follow the captured hips, touching down at the lowest point
+		if free:   # follow the captured hips, touching down at the lowest point
 			var off := -INF
-			for f in c.frames: off = maxf(off, low[f] - float(s.hips[f]) * leg)
-			for f in c.frames: c.y.append(float(s.hips[f]) * leg + off - .012)
+			for f in c.frames: if float(s.hips[f]) > .8: off = maxf(off, low[f] - float(s.hips[f]) * leg)
+			for f in c.frames: c.y.append(maxf(float(s.hips[f]) * leg + off - .012, need[f]))
 		else: c.y = low
 		clips[id] = c
+
+## Pelvis height at which no part of the body is below the ground.
+static func _clearance(skel: Skeleton3D, g: Array[Quaternion]) -> float:
+	var p: Array[Vector3] = []
+	var most := 0.0
+	for j in J.size():
+		var rest := skel.get_bone_global_rest(skel.find_bone(J[j])).origin
+		if PARENT[j] < 0: p.append(Vector3.ZERO)
+		else: p.append(p[PARENT[j]] + g[PARENT[j]] * (rest - skel.get_bone_global_rest(skel.find_bone(J[PARENT[j]])).origin))
+		var bulk: float = BULK.get(J[j].trim_suffix("_l").trim_suffix("_r"), -1.0)
+		if bulk > 0.0: most = maxf(most, bulk - p[j].y)
+	return most

@@ -7,12 +7,15 @@ const ACTIONS := {
 	"move_forward": KEY_W, "move_back": KEY_S, "move_left": KEY_A, "move_right": KEY_D, "sprint": KEY_SHIFT, "jump": KEY_SPACE,
 	"interact": KEY_E, "vehicle": KEY_F, "camera": KEY_C, "map": KEY_M, "inventory": KEY_I, "phone": KEY_TAB, "headlights": KEY_L,
 	"horn": KEY_H, "torch": KEY_T, "chat": KEY_ENTER, "pause": KEY_ESCAPE, "reset_vehicle": KEY_R,
+	"reload": KEY_R, "kick": KEY_Q, "weapon_1": KEY_1, "weapon_2": KEY_2, "weapon_3": KEY_3, "weapon_4": KEY_4,
 }
+const MOUSE := {"attack": MOUSE_BUTTON_LEFT, "aim": MOUSE_BUTTON_RIGHT, "weapon_next": MOUSE_BUTTON_WHEEL_DOWN, "weapon_prev": MOUSE_BUTTON_WHEEL_UP}
 const ACTION_LABELS := {
 	"move_forward": "Move forward / accelerate", "move_back": "Move back / brake", "move_left": "Left", "move_right": "Right",
 	"sprint": "Sprint", "jump": "Jump / handbrake", "interact": "Interact", "vehicle": "Enter / exit vehicle", "camera": "Switch camera",
 	"map": "City map", "inventory": "Inventory", "phone": "Missions", "headlights": "Headlights", "horn": "Horn", "torch": "Torch",
 	"chat": "Chat", "pause": "Pause", "reset_vehicle": "Right vehicle",
+	"reload": "Reload", "kick": "Kick", "weapon_1": "Fists", "weapon_2": "Baseball bat", "weapon_3": "Pistol", "weapon_4": "Rifle",
 }
 const PRESETS := {
 	"Low": {"scale": .75, "detail": 0, "shadow": 1024, "shadow_dist": 55.0, "splits": 0, "near": 120.0, "lamps": 3, "msaa": 0, "traffic": 8, "peds": 10, "glow": false, "ssao": false, "ssr": false},
@@ -22,7 +25,8 @@ const PRESETS := {
 var data := {
 	"video": {"preset": "", "fullscreen": false, "resolution": "1600x900", "vsync": true, "fps_limit": 0, "scale": 1.0, "renderer": ""},
 	"audio": {"master": .8, "effects": .9, "ambience": .7, "music": .6},
-	"game": {"sensitivity": .5, "invert_y": false, "fov": 68, "units": "km/h", "hud": true, "camera_shake": true},
+	"game": {"sensitivity": .5, "invert_y": false, "fov": 68, "units": "km/h", "hud": true, "camera_shake": true, "jog": false},
+	"world": {"weather": "Automatic", "flow": true, "day": 36.0},
 	"keys": {}, "account": {"name": "", "api": "http://127.0.0.1:8080"},
 }
 
@@ -47,12 +51,18 @@ func _bind() -> void:
 		var e := InputEventKey.new()
 		e.physical_keycode = data.keys.get(a, ACTIONS[a])
 		InputMap.action_add_event(a, e)
-	for j: Array in [["move_left", JOY_AXIS_LEFT_X, -1.0], ["move_right", JOY_AXIS_LEFT_X, 1.0], ["move_forward", JOY_AXIS_LEFT_Y, -1.0], ["move_back", JOY_AXIS_LEFT_Y, 1.0]]:
+	for a: String in MOUSE:
+		if not InputMap.has_action(a): InputMap.add_action(a, .4)
+		InputMap.action_erase_events(a)
+		var e := InputEventMouseButton.new()
+		e.button_index = MOUSE[a]
+		InputMap.action_add_event(a, e)
+	for j: Array in [["attack", JOY_AXIS_TRIGGER_RIGHT, 1.0], ["aim", JOY_AXIS_TRIGGER_LEFT, 1.0], ["move_left", JOY_AXIS_LEFT_X, -1.0], ["move_right", JOY_AXIS_LEFT_X, 1.0], ["move_forward", JOY_AXIS_LEFT_Y, -1.0], ["move_back", JOY_AXIS_LEFT_Y, 1.0]]:
 		var e := InputEventJoypadMotion.new()
 		e.axis = j[1]
 		e.axis_value = j[2]
 		InputMap.action_add_event(j[0], e)
-	for j: Array in [["interact", JOY_BUTTON_X], ["vehicle", JOY_BUTTON_Y], ["jump", JOY_BUTTON_A], ["sprint", JOY_BUTTON_LEFT_STICK], ["camera", JOY_BUTTON_RIGHT_STICK], ["map", JOY_BUTTON_BACK]]:
+	for j: Array in [["interact", JOY_BUTTON_X], ["vehicle", JOY_BUTTON_Y], ["jump", JOY_BUTTON_A], ["sprint", JOY_BUTTON_LEFT_STICK], ["camera", JOY_BUTTON_RIGHT_STICK], ["map", JOY_BUTTON_BACK], ["reload", JOY_BUTTON_B], ["weapon_next", JOY_BUTTON_DPAD_RIGHT], ["weapon_prev", JOY_BUTTON_DPAD_LEFT], ["kick", JOY_BUTTON_RIGHT_SHOULDER]]:
 		var e := InputEventJoypadButton.new()
 		e.button_index = j[1]
 		InputMap.action_add_event(j[0], e)

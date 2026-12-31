@@ -15,7 +15,10 @@ var lamp_points: PackedVector3Array = []   ## lamps of loaded blocks, for the li
 var _tree_mesh: Array[Mesh] = []
 var _prop := {}
 var _tick := 0.0
-var _jobs := 0
+var _jobs := 0                ## blocks being built, all by one worker (see setup)
+var _skyline := false
+var _task := -1
+var _quit := false
 
 class ChunkRec:
 	var far: MeshInstance3D
@@ -34,18 +37,23 @@ func setup(on_progress: Callable = Callable()) -> void:
 	_build_ground()
 	if on_progress.is_valid(): on_progress.call(0.15)
 	await get_tree().process_frame
-	# Skyline LOD for the whole city, built in parallel.
+	# Skyline LOD for the whole city, built in the background by one worker.
+	# Never let two threads run the same script code for the first time together:
+	# Godot 4.7 caches each untyped operation by writing its types before its function
+	# (OPCODE_OPERATOR in gdscript_vm.cpp), and a thread that reads in between crashes.
 	var out := []
 	out.resize(layout.blocks.size())
-	var job := WorkerThreadPool.add_group_task(func(i: int) -> void:
-		var f := MeshKit.new(true)
-		var s := MeshKit.new()
-		_slab(s, layout.blocks[i], false)
-		for l in _lots_of(i): BuildingBuilder.far(f, s, l)
-		out[i] = [f, s], layout.blocks.size())
-	while not WorkerThreadPool.is_group_task_completed(job):
+	_task = WorkerThreadPool.add_task(func() -> void:
+		for i in out.size():
+			if _quit: return
+			var f := MeshKit.new(true)
+			var s := MeshKit.new()
+			_slab(s, layout.blocks[i], false)
+			for l in _lots_of(i): BuildingBuilder.far(f, s, l)
+			out[i] = [f, s])
+	while not WorkerThreadPool.is_task_completed(_task):
 		await get_tree().process_frame
-	WorkerThreadPool.wait_for_group_task_completion(job)
+	_join()
 	for i in out.size():
 		var m := ArrayMesh.new()
 		(out[i][0] as MeshKit).add_to(m, Mats.facade)
@@ -54,6 +62,7 @@ func setup(on_progress: Callable = Callable()) -> void:
 		mi.mesh = m
 		add_child(mi)
 		_rec(i).far = mi
+	_skyline = true
 	if on_progress.is_valid(): on_progress.call(0.55)
 
 func _rec(i: int) -> ChunkRec:
@@ -93,18 +102,23 @@ func _dist(b: CityLayout.Block, p: Vector2) -> float:
 
 func _process(dt: float) -> void:
 	_tick += dt
-	if layout and _tick > 0.2:
+	if _skyline and _tick > 0.2:
 		_tick = 0.0
 		_stream()
 
 func _stream() -> void:
 	var p := Vector2(focus.x, focus.z)
-	for id in _wanted():
-		var r: ChunkRec = blocks[id]
-		if r.state == 0 and _jobs < 3:
-			r.state = 1
-			_jobs += 1
-			WorkerThreadPool.add_task(_build_near.bind(id))
+	if _jobs == 0:
+		_join()
+		var next: Array[int] = []
+		for id: int in _wanted():
+			if blocks[id].state != 0: continue
+			blocks[id].state = 1
+			next.append(id)
+			if next.size() == 3: break
+		_jobs = next.size()
+		if _jobs > 0: _task = WorkerThreadPool.add_task(func() -> void:
+			for id in next: if not _quit: _build_near(id))
 	var changed := false
 	for id in blocks:
 		var r: ChunkRec = blocks[id]
@@ -116,6 +130,15 @@ func _stream() -> void:
 			r.lamps.clear()
 			changed = true
 	if changed: _collect_lamps()
+
+func _join() -> void:
+	if _task >= 0: WorkerThreadPool.wait_for_task_completion(_task)
+	_task = -1
+
+## A worker still running our script while the engine shuts down would crash it.
+func _exit_tree() -> void:
+	_quit = true
+	_join()
 
 func _build_near(id: int) -> void:
 	var b := layout.blocks[id]

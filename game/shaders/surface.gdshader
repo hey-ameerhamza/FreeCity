@@ -30,6 +30,15 @@ void fragment() {
 	float macro = vnoise(wpos.xz * 0.011) * 0.35 + vnoise(wpos.xz * 0.09 + wpos.y * 0.07) * 0.4 + vnoise(wpos.xz * 0.61 + wpos.y * 0.3) * 0.25;
 	c *= COLOR.rgb * (indoors ? 1.0 : mix(0.72, 1.22, macro));
 	float r = mix(base_roughness, 0.16, gloss);
+	// A finer copy of the same texture keeps surfaces crisp right in front of you.
+	float near = (1.0 - smoothstep(3.0, 11.0, -VERTEX.z)) * (1.0 - gloss);
+	if (detail > 0.5 && near > 0.01) {
+		float fine = dot(texture(albedo_tex, vec3(uv * 4.7 + 0.31, float(l))).rgb, vec3(0.333));
+		float even = dot(textureLod(albedo_tex, vec3(uv, float(l)), 9.0).rgb, vec3(0.333));
+		float k = clamp(fine / max(even, 0.02), 0.5, 1.6);
+		c *= mix(1.0, k, near * 0.45);
+		r = clamp(r + (1.0 - k) * 0.12 * near, 0.05, 1.0);
+	}
 	if (detail > 0.5) {
 		vec3 n = texture(normal_tex, vec3(uv, float(l))).xyz * 2.0 - 1.0;
 		vec3 dpx = dFdx(VERTEX), dpy = dFdy(VERTEX);
@@ -45,6 +54,12 @@ void fragment() {
 		c *= mix(1.0, 0.58, wetness);
 		r = mix(mix(r, 0.42, wetness), 0.05, puddle);
 		NORMAL = normalize(mix(NORMAL, (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz, puddle * 0.9));
+	}
+	if (!indoors && snow > 0.01) {
+		float s = snow_here(wpos.xz, wnrm.y);
+		c = mix(c, vec3(0.80, 0.84, 0.90) * mix(0.90, 1.0, vnoise(wpos.xz * 0.7)), s * 0.94);
+		r = mix(r, 0.75, s);
+		NORMAL = normalize(mix(NORMAL, (VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz, s * 0.6));
 	}
 	ALBEDO = c;
 	ROUGHNESS = r;

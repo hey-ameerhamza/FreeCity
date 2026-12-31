@@ -104,6 +104,64 @@ func _make(n: String) -> AudioStreamWAV:
 				var w := i / 2000.0
 				s[i] = s[i] * w + s[s.size() - 2000 + i] * (1 - w)
 			s.resize(s.size() - 2000)
+		"shot", "boom":
+			# A supersonic crack, the muzzle blast, then the street answering.
+			var big := n == "boom"
+			s.resize(int(RATE * (1.5 if big else .9)))
+			var lp := 0.0
+			var tail := 0.0
+			for i in s.size():
+				var t := float(i) / RATE
+				var x := r.randf_range(-1, 1)
+				lp = lerpf(lp, x, (.30 if big else .5) * exp(-t * 14.0) + .06)
+				tail = lerpf(tail, x, .05 if big else .08)
+				var echo := 0.0
+				for d: float in [.09, .17, .31]: if t > d: echo += exp(-(t - d) * 16.0) * .35
+				s[i] = tanh((x * exp(-t * 190.0) * 1.8 + lp * exp(-t * (13.0 if big else 24.0)) * 5.0 + sin(TAU * (52.0 if big else 84.0) * t * exp(-t * 3.0)) * exp(-t * (15.0 if big else 26.0)) * 1.4 + tail * (exp(-t * (3.4 if big else 6.0)) * .9 + echo) * 1.6) * 1.5) * .85 * minf(1.0, (s.size() - i) / 2000.0)
+		"thunder":
+			s.resize(RATE * 5)
+			var a := 0.0
+			var b := 0.0
+			for i in s.size():
+				var t := float(i) / RATE
+				a = lerpf(a, r.randf_range(-1, 1), .045)
+				b = lerpf(b, a, .10)
+				var roll := .0
+				for k: Array in [[.0, 1.0, 2.2], [.5, .7, 1.8], [1.1, .9, 1.4], [2.0, .5, 1.1]]: if t > k[0]: roll += k[1] * minf(1.0, (t - k[0]) * 9.0) * exp(-(t - k[0]) * k[2])
+				s[i] = tanh(b * 9.0 * roll) * .8 * minf(1.0, (5.0 - t) * 2.0)
+		"punch":
+			s.resize(int(RATE * .22))
+			var lp := 0.0
+			for i in s.size():
+				var t := float(i) / RATE
+				lp = lerpf(lp, r.randf_range(-1, 1), .5 * exp(-t * 60.0) + .06)
+				s[i] = tanh(lp * exp(-t * 34.0) * 3.0 + sin(TAU * 98.0 * t * exp(-t * 7.0)) * exp(-t * 30.0) * 1.1) * .8
+		"thud", "ping":
+			s.resize(int(RATE * (.16 if n == "thud" else .4)))
+			var lp := 0.0
+			for i in s.size():
+				var t := float(i) / RATE
+				lp = lerpf(lp, r.randf_range(-1, 1), .35)
+				s[i] = lp * exp(-t * 42.0) * 1.2
+				if n == "ping": s[i] += (sin(TAU * 2380.0 * t) + .6 * sin(TAU * 3710.0 * t)) * exp(-t * 17.0) * .22
+				else: s[i] += sin(TAU * 130.0 * t) * exp(-t * 50.0) * .5
+		"whoosh":
+			s.resize(int(RATE * .28))
+			var lp := 0.0
+			for i in s.size():
+				var u := float(i) / s.size()
+				lp = lerpf(lp, r.randf_range(-1, 1), .06 + .22 * sin(u * PI))
+				s[i] = lp * pow(sin(u * PI), 2.0) * .8
+		"mag", "rack", "tink":
+			# Small metal parts: a few damped clicks close together.
+			var at: Array = {"mag": [.0, .05, .62, .68], "rack": [.0, .035, .16, .20], "tink": [.0, .07, .12]}[n]
+			s.resize(int(RATE * (float(at[-1]) + .18)))
+			for k in at.size():
+				for i in range(int(at[k] * RATE), s.size()):
+					var t := float(i) / RATE - float(at[k])
+					if t > .16: break
+					var f := 1650.0 + 420.0 * (k % 3) if n != "tink" else 5200.0 + 300.0 * k
+					s[i] += (r.randf_range(-1, 1) * exp(-t * 260.0) * .8 + sin(TAU * f * t) * exp(-t * (70.0 if n != "tink" else 42.0)) * .28) * (1.0 - .2 * k)
 		"click", "hover", "cash", "notify", "success", "door", "splash":
 			var notes: Array = {"click": [[660, 0]], "hover": [[440, 0]], "cash": [[1568, 0], [2093, .07]], "notify": [[659, 0], [880, .09]], "success": [[523, 0], [659, .1], [784, .2], [1046, .32]], "door": [[95, 0], [70, .06]], "splash": [[60, 0]]}[n]
 			s.resize(int(RATE * (float(notes[-1][1]) + .45)))

@@ -28,16 +28,25 @@ func _ready() -> void:
 static func fresh() -> Dictionary:
 	return {"version": 1, "name": "Newcomer", "character": "marcus", "outfit": "Original", "outfits": ["Original"], "cash": 850, "xp": 0,
 		"inventory": {"water": 1}, "vehicles": [], "missions": {}, "active": "", "stage": 0, "found": [], "achievements": [], "shops": [],
+		"weapon": "fists", "weapons": ["bat", "pistol", "rifle"], "mags": {"pistol": 15.0, "rifle": 5.0}, "issued": false,
 		"pos": [0.0, 0.0, 0.0], "hour": 9.0, "health": 100.0, "stats": {"walked": 0.0, "driven": 0.0, "missions": 0, "earned": 0}}
 
 func load_profile() -> void:
 	p = fresh()
 	if FileAccess.file_exists(SAVE) and not is_server():
 		merge(JSON.parse_string(FileAccess.get_file_as_string(SAVE)))
+	arm()
+
+## New arrivals, and saves from before 0.2.1, get a first supply of ammunition.
+func arm() -> void:
+	if p.issued: return
+	p.issued = true
+	for a: Array in [["ammo_pistol", 90], ["ammo_rifle", 25]]: p.inventory[a[0]] = int(p.inventory.get(a[0], 0)) + a[1]
 
 func merge(d: Variant) -> void:
 	if d is Dictionary:
 		for k: String in p: if d.has(k) and (typeof(d[k]) == typeof(p[k]) or (d[k] is float and p[k] is int)): p[k] = d[k] if not p[k] is int else int(d[k])
+	arm()
 	profile_changed.emit()
 
 func has_save() -> bool:
